@@ -1,54 +1,103 @@
 {
-  "name": "ff-downloader",
-  "productName": "FF Downloader",
+  "name": "fr-downloader",
+  "productName": "FR Downloader",
   "version": "1.0.0",
-  "description": "Resolve FuckingFast links from a repack page and download them, or export the links for JDownloader.",
+  "description": "Free desktop app that turns a repack page into direct FuckingFast download links, then downloads them or exports them for JDownloader, IDM or aria2.",
   "main": "src/main/main.js",
+  "desktopName": "fr-downloader.desktop",
+  "author": {
+    "name": "FR Downloader contributors",
+    "email": "fr-downloader@users.noreply.github.com"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/csdgamage/FitGirl-Repacks-Downloader#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/csdgamage/FitGirl-Repacks-Downloader.git"
+  },
+  "bugs": {
+    "url": "https://github.com/csdgamage/FitGirl-Repacks-Downloader/issues"
+  },
+  "keywords": [
+    "downloader",
+    "download-manager",
+    "fuckingfast",
+    "jdownloader",
+    "electron"
+  ],
   "scripts": {
     "start": "electron .",
+    "icons": "electron scripts/make-icons.js",
     "dist": "electron-builder",
     "dist:linux": "electron-builder --linux",
     "dist:win": "electron-builder --win",
     "dist:mac": "electron-builder --mac"
   },
-  "license": "MIT",
   "devDependencies": {
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "local.ffdownloader.app",
-    "productName": "FF Downloader",
+    "appId": "io.github.frdownloader.app",
+    "productName": "FR Downloader",
+    "artifactName": "FR-Downloader-${version}-${os}-${arch}.${ext}",
     "files": [
       "src/**/*",
       "package.json"
     ],
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
     },
     "linux": {
       "target": [
         "AppImage",
         "deb"
       ],
-      "category": "Network"
+      "icon": "build/icons",
+      "category": "Network",
+      "synopsis": "Repack link grabber and downloader",
+      "executableName": "fr-downloader",
+      "syncDesktopName": true
     },
     "win": {
       "target": [
         "nsis",
         "portable"
-      ]
-    },
-    "mac": {
-      "target": [
-        "dmg",
-        "zip"
       ],
-      "category": "public.app-category.utilities"
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "FR-Downloader-Setup-${version}.${ext}",
+      "shortcutName": "FR Downloader"
+    },
+    "portable": {
+      "artifactName": "FR-Downloader-${version}-portable.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.utilities"
+    },
+    "dmg": {
+      "title": "FR Downloader ${version}"
     }
   }
 }

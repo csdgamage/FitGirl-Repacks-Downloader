@@ -33,7 +33,7 @@ const DEFAULT_SETTINGS = {
 
 function getSettings() {
   const s = { ...DEFAULT_SETTINGS, ...read('settings.json', {}) };
-  if (!s.downloadDir) s.downloadDir = path.join(app.getPath('downloads'), 'FF Downloader');
+  if (!s.downloadDir) s.downloadDir = path.join(app.getPath('downloads'), 'FR Downloader');
   return s;
 }
 

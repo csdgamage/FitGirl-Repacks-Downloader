@@ -1,0 +1,67 @@
+# Builds FR Downloader for Windows, macOS and Linux and attaches the installers to a GitHub Release.
+#
+# To publish a new version:
+#   1. Bump "version" in package.json (e.g. 1.0.1) and commit.
+#   2. git tag v1.0.1 && git push origin v1.0.1
+# The release appears under "Releases" when all three builds finish (about 10 minutes).
+# You can also start it by hand from the Actions tab ("Run workflow"); that builds without publishing.
+
+name: Build and release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Build installers
+        run: npx electron-builder --publish never
+        env:
+          # No code-signing certificates: build unsigned (see README for what users see).
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: FR Downloader ${{ github.ref_name }}
+          generate_release_notes: true
+          files: installers/*

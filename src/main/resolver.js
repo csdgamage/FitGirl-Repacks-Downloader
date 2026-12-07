@@ -122,7 +122,7 @@ class Resolver {
       show: false,
       width: 960,
       height: 760,
-      title: 'FF Downloader: getting link',
+      title: 'FR Downloader: getting link',
       autoHideMenuBar: true,
       webPreferences: {
         session: this.ses,

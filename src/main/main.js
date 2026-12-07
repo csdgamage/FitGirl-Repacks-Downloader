@@ -28,8 +28,9 @@ function createWindow() {
     minWidth: 820,
     minHeight: 600,
     backgroundColor: '#090b10',
-    title: 'FF Downloader',
+    title: 'FR Downloader',
     autoHideMenuBar: true,
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, '..', 'preload.js'),
       contextIsolation: true,
@@ -48,7 +49,7 @@ function setupSession() {
   // One persistent browser session for page fetches, hoster pages and downloads,
   // so the Cloudflare clearance cookie is shared by all of them.
   ses = session.fromPartition('persist:hoster');
-  const ua = app.userAgentFallback.replace(/\s(?:Electron|ff-downloader|FF Downloader)\/\S+/gi, '');
+  const ua = app.userAgentFallback.replace(/\s(?:Electron|fr-downloader|FR Downloader)\/\S+/gi, '');
   ses.setUserAgent(ua);
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
 
@@ -93,7 +94,7 @@ function notifyWhenAllDone() {
     if (wasBusy && !busy && manager.tasks.length && Notification.isSupported()) {
       const failed = manager.tasks.filter((t) => t.status === 'error').length;
       new Notification({
-        title: 'FF Downloader',
+        title: 'FR Downloader',
         body: failed ? `Downloads finished, ${failed} failed.` : 'All downloads finished.',
       }).show();
     }
