@@ -129,7 +129,7 @@ When the app opens for the first time, it asks what you want to do. Tick **"Reme
 
 <p align="center"><img src="docs/screenshots/files.png" alt="File list with required and optional parts" width="760" /></p>
 
-The **Downloads** list shows each part's progress, speed and time left. Use the buttons on each row to **pause**, **resume**, **show in folder** or **cancel**; use **Resume all**, **Pause all** and **Clear finished** at the top.
+The app then switches to the **Downloads** tab. It shows each part's progress, speed and time left, plus totals for the whole game. A part's size is only known once it starts, so until then the totals are estimated and marked with **~**. Use the buttons on each row to **pause**, **resume**, **show in folder** or **cancel**; use **Resume all**, **Pause all** and **Clear finished** at the top. The **Files** tab takes you back to the file list, and the Downloads tab shows the overall progress while you're there.
 
 > 💡 You can close the app at any time. Next time you open it, your unfinished downloads are waiting. Press **Resume all** and they continue from where they stopped.
 
