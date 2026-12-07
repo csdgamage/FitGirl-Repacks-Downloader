@@ -1,0 +1,697 @@
+/* global api */
+const $ = (sel) => document.querySelector(sel);
+
+const state = {
+  mode: 'download',
+  settings: null,
+  page: null, // { title, sourceUrl, files: [...] }
+  selected: new Set(), // pageUrls
+  linkStates: {}, // pageUrl -> { state, dl, error }
+  collapsed: new Set(),
+  tasks: [],
+  resolveJob: null, // pageUrls of the running "get direct links" job
+};
+
+// ---------- icons (stroke icons, 24px grid) ----------
+const ICONS = {
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  search: '<circle cx="11" cy="11" r="7.5"/><line x1="21" y1="21" x2="16.5" y2="16.5"/>',
+  folder: '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>',
+  pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
+  play: '<polygon points="6 4 20 12 6 20 6 4"/>',
+  retry: '<polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>',
+  x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+  check: '<polyline points="20 6 9 17 4 12"/>',
+  checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+  chevron: '<polyline points="9 18 15 12 9 6"/>',
+  copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  save: '<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>',
+  archive: '<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5" rx="1"/><line x1="10" y1="12" x2="14" y2="12"/>',
+  package: '<path d="M16.5 9.4l-9-5.19"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+  layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+  info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  gauge: '<path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
+  drive: '<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+};
+
+function icon(name) {
+  return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+}
+
+function hydrateIcons(root = document) {
+  root.querySelectorAll('i[data-icon]:not([data-done])').forEach((el) => {
+    el.innerHTML = icon(el.dataset.icon);
+    el.dataset.done = '1';
+  });
+}
+
+// ---------- helpers ----------
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+function bytes(n) {
+  if (!n) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+  return `${(n / 1024 ** i).toFixed(i >= 2 ? 1 : 0)} ${u[i]}`;
+}
+
+function eta(sec) {
+  if (!isFinite(sec) || sec <= 0) return '';
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = Math.floor(sec % 60);
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+function partOf(name) {
+  const m = /\.part0*(\d+)\.rar$/i.exec(name);
+  return m ? `P${m[1]}` : '';
+}
+
+function cleanErr(err) {
+  return String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+// ---------- toasts ----------
+const TOAST_ICON = { ok: 'checkCircle', warn: 'alert', err: 'alert', info: 'info' };
+function toast(text, kind = 'info', ms = 5000) {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.innerHTML = `<span class="toast-icon">${icon(TOAST_ICON[kind] || 'info')}</span>
+    <span class="toast-text"></span>
+    <button class="toast-close" aria-label="Dismiss">${icon('x')}</button>
+    <span class="toast-timer"></span>`;
+  el.querySelector('.toast-text').textContent = text;
+  el.querySelector('.toast-timer').style.animationDuration = ms + 'ms';
+  const close = () => {
+    if (el.classList.contains('out')) return;
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 250);
+  };
+  el.querySelector('.toast-close').addEventListener('click', close);
+  el.querySelector('.toast-timer').addEventListener('animationend', close);
+  $('#toasts').prepend(el);
+  const all = $('#toasts').children;
+  if (all.length > 4) all[all.length - 1].remove();
+}
+
+// ---------- groups ----------
+function groupLabel(group) {
+  if (group === 'main') return 'Required files';
+  return group
+    .replace(/^fg-(selective|optional)-/i, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase())
+    .replace(/\b(Hd|Sd|Uhd|4k)\b/g, (w) => w.toUpperCase());
+}
+
+function groups() {
+  const map = new Map();
+  for (const f of state.page?.files || []) {
+    if (!map.has(f.group)) map.set(f.group, []);
+    map.get(f.group).push(f);
+  }
+  return [...map.entries()];
+}
+
+function selectedFiles() {
+  return (state.page?.files || []).filter((f) => state.selected.has(f.pageUrl));
+}
+
+// ---------- mode ----------
+function setMode(mode) {
+  state.mode = mode;
+  $('#modeSwitch').dataset.mode = mode;
+  document.querySelectorAll('.segmented button').forEach((b) => {
+    const on = b.dataset.mode === mode;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on);
+  });
+  $('#downloadActions').hidden = mode !== 'download';
+  $('#linkActions').hidden = mode !== 'links';
+  updateLinksText();
+  renderDownloads();
+  renderFiles();
+}
+
+document.querySelectorAll('[data-choose]').forEach((btn) =>
+  btn.addEventListener('click', async () => {
+    const mode = btn.dataset.choose;
+    if ($('#rememberMode').checked) state.settings = await api.saveSettings({ mode });
+    $('#modeModal').hidden = true;
+    setMode(mode);
+    $('#source').focus();
+  })
+);
+document.querySelectorAll('.segmented button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+// ---------- search ----------
+function autosize() {
+  const ta = $('#source');
+  ta.style.height = 'auto';
+  ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
+}
+$('#source').addEventListener('input', autosize);
+
+async function fetchPage() {
+  const input = $('#source').value.trim();
+  $('#fetchError').hidden = true;
+  if (!input) {
+    $('#source').focus();
+    return;
+  }
+  const btn = $('#fetchBtn');
+  btn.classList.add('loading');
+  setText(btn.querySelector('.label'), 'Searching…');
+  try {
+    const page = await api.scrape(input);
+    state.page = page;
+    state.linkStates = {};
+    state.selected = new Set(page.files.filter((f) => !f.optional).map((f) => f.pageUrl));
+    state.collapsed = new Set(groups().filter(([g]) => g !== 'main').map(([g]) => g));
+    $('#linksText').value = '';
+    $('#linkOutput').hidden = true;
+    $('#filesCard').hidden = false;
+    $('#hero').classList.add('compact');
+    renderFiles();
+  } catch (err) {
+    $('#fetchErrorText').textContent = cleanErr(err);
+    $('#fetchError').hidden = false;
+  } finally {
+    btn.classList.remove('loading');
+    setText(btn.querySelector('.label'), 'Find files');
+  }
+}
+
+$('#fetchBtn').addEventListener('click', fetchPage);
+$('#source').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    fetchPage();
+  }
+});
+
+// ---------- file list ----------
+function linkPill(ls) {
+  if (state.mode !== 'links' || !ls) return '';
+  if (ls.state === 'queued') return '<span class="pill">Queued</span>';
+  if (ls.state === 'resolving') return '<span class="pill warn live">Looking up</span>';
+  if (ls.state === 'done') return '<span class="pill ok">Link ready</span>';
+  if (ls.state === 'error') return `<span class="pill err" title="${esc(ls.error)}">${esc(ls.error)}</span>`;
+  return '';
+}
+
+function renderFiles() {
+  if (!state.page) return;
+  $('#gameTitle').textContent = state.page.title;
+  const files = state.page.files;
+  const sel = state.selected.size;
+  const opt = files.filter((f) => f.optional).length;
+  $('#filesSummary').innerHTML =
+    `<span class="chip"><b>${files.length}</b> files</span>` +
+    `<span class="chip"><b>${files.length - opt}</b> required</span>` +
+    (opt ? `<span class="chip"><b>${opt}</b> optional</span>` : '') +
+    `<span class="chip accent"><b>${sel}</b> selected</span>`;
+
+  $('#groups').innerHTML = groups()
+    .map(([group, list]) => {
+      const n = list.filter((f) => state.selected.has(f.pageUrl)).length;
+      const isMain = group === 'main';
+      const rows = list
+        .map((f) => {
+          const on = state.selected.has(f.pageUrl);
+          return `<label class="file ${on ? 'on' : ''}">
+            <input type="checkbox" data-file="${esc(f.pageUrl)}" ${on ? 'checked' : ''} />
+            <span class="file-icon">${icon('archive')}</span>
+            <span class="fname" title="${esc(f.name)}">${esc(f.name)}</span>
+            ${linkPill(state.linkStates[f.pageUrl])}
+            ${partOf(f.name) ? `<span class="part">${partOf(f.name)}</span>` : ''}
+          </label>`;
+        })
+        .join('');
+      return `<div class="group ${isMain ? '' : 'opt'} ${state.collapsed.has(group) ? 'collapsed' : ''}">
+        <div class="group-head" data-toggle="${esc(group)}">
+          <input type="checkbox" data-group="${esc(group)}" ${n === list.length ? 'checked' : ''} aria-label="Select all in ${esc(groupLabel(group))}" />
+          <span class="group-icon">${icon(isMain ? 'package' : 'layers')}</span>
+          <span class="group-name">${esc(groupLabel(group))}</span>
+          <span class="tag ${isMain ? 'req' : ''}">${isMain ? 'Required' : 'Optional'}</span>
+          <span class="group-count"><b>${n}</b> / ${list.length}</span>
+          <span class="chev">${icon('chevron')}</span>
+        </div>
+        <div class="group-body">${rows}</div>
+      </div>`;
+    })
+    .join('');
+
+  document.querySelectorAll('[data-group]').forEach((cb) => {
+    const list = files.filter((f) => f.group === cb.dataset.group);
+    const n = list.filter((f) => state.selected.has(f.pageUrl)).length;
+    cb.indeterminate = n > 0 && n < list.length;
+  });
+
+  // LRM marks keep the path's slashes in place while the box trims long paths from the start.
+  $('#folderPath').textContent = `\u200E${state.settings?.downloadDir || ''}\u200E`;
+  $('#folderPath').title = state.settings?.downloadDir || '';
+  setText($('#startDownload .label'), sel ? `Download ${plural(sel, 'file')}` : 'Download');
+  $('#startDownload').disabled = !sel;
+  $('#resolveLinks').disabled = !sel || !$('#cancelResolve').hidden;
+  $('#copyPageLinks').disabled = !sel;
+}
+
+$('#groups').addEventListener('click', (e) => {
+  const head = e.target.closest('[data-toggle]');
+  if (head && e.target.tagName !== 'INPUT') {
+    const g = head.dataset.toggle;
+    state.collapsed.has(g) ? state.collapsed.delete(g) : state.collapsed.add(g);
+    renderFiles();
+  }
+});
+$('#groups').addEventListener('change', (e) => {
+  const t = e.target;
+  if (t.dataset.file) {
+    t.checked ? state.selected.add(t.dataset.file) : state.selected.delete(t.dataset.file);
+  } else if (t.dataset.group) {
+    for (const f of state.page.files) {
+      if (f.group !== t.dataset.group) continue;
+      t.checked ? state.selected.add(f.pageUrl) : state.selected.delete(f.pageUrl);
+    }
+  }
+  renderFiles();
+});
+$('#selectAll').addEventListener('click', () => {
+  state.selected = new Set(state.page.files.map((f) => f.pageUrl));
+  state.collapsed.clear();
+  renderFiles();
+});
+$('#selectMain').addEventListener('click', () => {
+  state.selected = new Set(state.page.files.filter((f) => !f.optional).map((f) => f.pageUrl));
+  renderFiles();
+});
+
+// ---------- download mode ----------
+$('#changeFolder').addEventListener('click', async () => {
+  const dir = await api.chooseDir();
+  if (dir) {
+    state.settings = await api.saveSettings({ downloadDir: dir });
+    renderFiles();
+  }
+});
+
+$('#startDownload').addEventListener('click', async () => {
+  const files = selectedFiles();
+  if (!files.length) return;
+  const { added, dir } = await api.addDownloads({ title: state.page.sourceUrl ? state.page.title : '', files });
+  toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}` : 'Those files are already in the queue.', added ? 'ok' : 'info');
+  $('#downloadsCard').hidden = false;
+  setTimeout(() => $('#downloadsCard').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+});
+
+const STATUS = {
+  downloading: ['Downloading', 'info live'],
+  resolving: ['Getting link', 'warn live'],
+  queued: ['Waiting', ''],
+  paused: ['Paused', ''],
+  done: ['Completed', 'ok'],
+  error: ['Failed', 'err'],
+};
+const STATUS_ICON = { downloading: 'download', resolving: 'link', queued: 'clock', paused: 'pause', done: 'check', error: 'alert' };
+
+function actionsFor(t) {
+  const b = [];
+  if (['downloading', 'resolving', 'queued'].includes(t.status)) b.push(['pause', 'pause', 'Pause']);
+  if (t.status === 'paused') b.push(['resume', 'play', 'Resume']);
+  if (t.status === 'error') b.push(['retry', 'retry', 'Retry']);
+  b.push(['show', 'folder', 'Show in folder']);
+  if (t.status !== 'done') b.push(['cancel', 'trash', 'Cancel and delete partial file', 'danger']);
+  else b.push(['remove', 'x', 'Remove from list']);
+  return b
+    .map(([act, ic, label, cls]) => `<button class="icon-btn ${cls || ''}" data-act="${act}" data-id="${t.id}" title="${label}" aria-label="${label}">${icon(ic)}</button>`)
+    .join('');
+}
+
+const rowCache = new Map(); // task id -> element
+
+function buildRow(t) {
+  const el = document.createElement('div');
+  el.className = 'dl';
+  el.innerHTML = `
+    <div class="dl-icon"></div>
+    <div class="dl-main">
+      <div class="dl-top"><span class="dl-name"></span><span class="pill"></span></div>
+      <div class="bar"><i></i></div>
+      <div class="dl-meta"><span class="m-size"></span><span class="m-speed"></span><span class="m-eta"></span><span class="m-pct"></span></div>
+      <div class="dl-err"></div>
+    </div>
+    <div class="dl-actions"></div>`;
+  el._ = {
+    icon: el.querySelector('.dl-icon'),
+    name: el.querySelector('.dl-name'),
+    pill: el.querySelector('.pill'),
+    bar: el.querySelector('.bar > i'),
+    size: el.querySelector('.m-size'),
+    speed: el.querySelector('.m-speed'),
+    eta: el.querySelector('.m-eta'),
+    pct: el.querySelector('.m-pct'),
+    err: el.querySelector('.dl-err'),
+    actions: el.querySelector('.dl-actions'),
+  };
+  el._.name.textContent = t.name;
+  el._.name.title = t.savePath;
+  return el;
+}
+
+function updateRow(el, t) {
+  const r = el._;
+  if (el._status !== t.status) {
+    el._status = t.status;
+    el.dataset.status = t.status;
+    r.icon.innerHTML = icon(STATUS_ICON[t.status] || 'file');
+    const [label, cls] = STATUS[t.status] || [t.status, ''];
+    r.pill.className = `pill ${cls}`;
+    r.pill.textContent = label;
+    r.actions.innerHTML = actionsFor(t);
+  }
+  const pct = t.total ? Math.min(100, (t.received / t.total) * 100) : t.status === 'done' ? 100 : 0;
+  r.bar.style.width = pct.toFixed(2) + '%';
+
+  const sizeText = t.total ? `${bytes(t.received)} of ${bytes(t.total)}` : t.received ? bytes(t.received) : '';
+  let speed = '';
+  let left = '';
+  if (t.status === 'downloading') {
+    speed = `${bytes(t.speed)}/s`;
+    left = t.total && t.speed ? `${eta((t.total - t.received) / t.speed)} left` : '';
+  } else if (t.status === 'resolving') {
+    left = 'Getting the download link…';
+  } else if (t.status === 'queued') {
+    left = t.error ? `Retrying soon (attempt ${t.attempts + 1} of 5)` : 'Waiting for a free slot';
+  }
+  setText(r.size, t.status === 'done' ? bytes(t.total) : sizeText);
+  setText(r.speed, speed);
+  setText(r.eta, left);
+  setText(r.pct, t.total || t.status === 'done' ? `${Math.floor(pct)}%` : '');
+  setText(r.err, t.error && t.status !== 'done' ? t.error : '');
+}
+
+function renderDownloads() {
+  const tasks = state.tasks;
+  const list = $('#downloads');
+  $('#downloadsCard').hidden = !(state.mode === 'download' || tasks.length);
+  $('#dlStats').hidden = !tasks.length;
+
+  if (!tasks.length) {
+    rowCache.clear();
+    list.innerHTML = `<div class="empty">
+      <span class="empty-art">${icon('inbox')}</span>
+      <strong>No downloads yet</strong>
+      <span>Find a repack above, pick the parts you want, and press Download.</span>
+    </div>`;
+    return;
+  }
+  const emptyEl = list.querySelector('.empty');
+  if (emptyEl) emptyEl.remove();
+
+  // stats
+  const active = tasks.filter((t) => t.status === 'downloading');
+  const speed = active.reduce((a, t) => a + (t.speed || 0), 0);
+  const done = tasks.filter((t) => t.status === 'done').length;
+  const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
+  const tot = tasks.reduce((a, t) => a + (t.total || 0), 0);
+  const unfinished = tasks.filter((t) => t.status !== 'done' && t.total);
+  const remaining = unfinished.reduce((a, t) => a + (t.total - t.received), 0);
+  setText($('#statSpeed'), `${bytes(speed)}/s`);
+  setText($('#statSize'), tot ? `${bytes(got)} / ${bytes(tot)}` : bytes(got));
+  setText($('#statEta'), speed && remaining ? eta(remaining / speed) : done === tasks.length ? 'Done' : '–');
+  setText($('#statDone'), `${done} / ${tasks.length}`);
+  const overall = tot ? (got / tot) * 100 : done === tasks.length ? 100 : 0;
+  $('#overallBar').style.width = overall.toFixed(2) + '%';
+  setText($('#overallPct'), `${Math.floor(overall)}%`);
+
+  // rows: keyed updates so buttons and hover states survive live refreshes
+  const ids = new Set(tasks.map((t) => t.id));
+  for (const [id, el] of rowCache) {
+    if (!ids.has(id)) {
+      el.remove();
+      rowCache.delete(id);
+    }
+  }
+  tasks.forEach((t, i) => {
+    let el = rowCache.get(t.id);
+    if (!el) {
+      el = buildRow(t);
+      rowCache.set(t.id, el);
+    }
+    updateRow(el, t);
+    if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+  });
+}
+
+$('#downloads').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) return;
+  const t = state.tasks.find((x) => x.id === b.dataset.id);
+  if (!t) return;
+  if (b.dataset.act === 'show') return api.showItem(t.savePath);
+  if (b.dataset.act === 'cancel' && !confirm(`Cancel "${t.name}" and delete the partial file?`)) return;
+  api.downloadAction(t.id, b.dataset.act);
+});
+$('#resumeAll').addEventListener('click', () => api.bulk('resumeAll'));
+$('#pauseAll').addEventListener('click', () => api.bulk('pauseAll'));
+$('#clearDone').addEventListener('click', () => api.bulk('clearDone'));
+$('#openFolder').addEventListener('click', () => {
+  const last = state.tasks[state.tasks.length - 1];
+  api.openPath(last ? last.savePath.replace(/[\\/][^\\/]*$/, '') : state.settings.downloadDir);
+});
+
+api.onDownloads((tasks) => {
+  state.tasks = tasks;
+  renderDownloads();
+});
+
+// ---------- links mode ----------
+function readyLinks() {
+  return selectedFiles()
+    .map((f) => state.linkStates[f.pageUrl])
+    .filter((ls) => ls && ls.dl)
+    .map((ls) => ls.dl);
+}
+
+function updateLinksText() {
+  const lines = readyLinks();
+  const text = lines.join('\n');
+  $('#linksText').value = text;
+  $('#modalLinksText').value = text;
+  setText($('#linksCount'), String(lines.length));
+  setText($('#viewLinksCount'), String(lines.length));
+  setText($('#linksModalCount'), plural(lines.length, 'link'));
+  const show = state.mode === 'links' && lines.length > 0;
+  $('#linkOutput').hidden = !show;
+  $('#viewLinks').hidden = !show || !!state.resolveJob;
+}
+
+function updateResolveProgress() {
+  const job = state.resolveJob;
+  $('#resolveProgress').hidden = !job;
+  $('#linkHint').hidden = !!job;
+  if (!job) return;
+  const finished = job.filter((u) => ['done', 'error'].includes(state.linkStates[u]?.state)).length;
+  const working = job.some((u) => state.linkStates[u]?.state === 'resolving');
+  setText($('#resolveText'), working || finished < job.length ? 'Getting direct links…' : 'Finishing…');
+  setText($('#resolveCount'), `${finished} of ${job.length}`);
+  $('#resolveBar').style.width = ((finished / job.length) * 100).toFixed(1) + '%';
+}
+
+function openLinksModal(failed) {
+  updateLinksText();
+  const n = readyLinks().length;
+  setText($('#linksTitle'), n === 1 ? 'Your link is ready' : `${n} links are ready`);
+  $('#linksFailed').hidden = !failed;
+  setText($('#linksFailedText'), failed ? (failed === 1
+      ? '1 file failed. The reason is shown next to it in the file list. Press "Get direct links" again to retry it.'
+      : `${failed} files failed. The reasons are shown in the file list. Press "Get direct links" again to retry them.`) : '');
+  const copy = $('#modalCopyLinks');
+  copy.classList.remove('copied');
+  setText(copy.querySelector('.label'), 'Copy all links');
+  $('#linksModal').hidden = false;
+  copy.focus();
+}
+function closeLinksModal() {
+  $('#linksModal').hidden = true;
+}
+
+$('#copyPageLinks').addEventListener('click', async () => {
+  const files = selectedFiles();
+  await api.copy(files.map((f) => f.pageUrl).join('\n'));
+  toast(`Copied ${plural(files.length, 'page link')}. Paste them into JDownloader's LinkGrabber.`, 'ok');
+});
+
+$('#resolveLinks').addEventListener('click', async () => {
+  // Only look up files that don't already have a link (so "retry" only redoes the failed ones).
+  const files = selectedFiles().filter((f) => !state.linkStates[f.pageUrl]?.dl);
+  if (!files.length) return openLinksModal(0);
+  const btn = $('#resolveLinks');
+  btn.classList.add('loading');
+  setText(btn.querySelector('.label'), 'Getting links…');
+  $('#cancelResolve').hidden = false;
+  state.resolveJob = files.map((f) => f.pageUrl);
+  for (const f of files) state.linkStates[f.pageUrl] = { state: 'queued' };
+  renderFiles();
+  updateLinksText();
+  updateResolveProgress();
+  let outcome = null;
+  try {
+    outcome = await api.resolveLinks(state.resolveJob);
+  } catch (err) {
+    toast(cleanErr(err), 'err');
+  } finally {
+    state.resolveJob = null;
+    btn.classList.remove('loading');
+    setText(btn.querySelector('.label'), 'Get direct links');
+    $('#cancelResolve').hidden = true;
+    renderFiles();
+    updateLinksText();
+    updateResolveProgress();
+  }
+  if (!outcome) return;
+  const failed = Object.values(outcome.results).filter((r) => r.error).length;
+  if (readyLinks().length) {
+    openLinksModal(failed);
+    $('#linkOutput').classList.remove('flash');
+    void $('#linkOutput').offsetWidth; // restart the highlight animation
+    $('#linkOutput').classList.add('flash');
+  } else if (outcome.cancelled) {
+    toast('Stopped getting links.', 'warn');
+  } else {
+    toast(`Could not get any links (${plural(failed, 'file')} failed). Check the file list for the reason.`, 'err', 9000);
+  }
+});
+$('#cancelResolve').addEventListener('click', () => api.cancelLinks());
+
+api.onLinkProgress((p) => {
+  state.linkStates[p.pageUrl] = p;
+  renderFiles();
+  updateLinksText();
+  updateResolveProgress();
+});
+
+$('#viewLinks').addEventListener('click', () => openLinksModal(0));
+$('#closeLinksX').addEventListener('click', closeLinksModal);
+$('#linksModal').addEventListener('mousedown', (e) => {
+  if (e.target === e.currentTarget) closeLinksModal();
+});
+$('#modalCopyLinks').addEventListener('click', async () => {
+  const btn = $('#modalCopyLinks');
+  await api.copy($('#modalLinksText').value);
+  btn.classList.add('copied');
+  btn.querySelector('i[data-icon]').innerHTML = icon('check');
+  setText(btn.querySelector('.label'), 'Copied!');
+  clearTimeout(btn._t);
+  btn._t = setTimeout(() => {
+    btn.classList.remove('copied');
+    btn.querySelector('i[data-icon]').innerHTML = icon('copy');
+    setText(btn.querySelector('.label'), 'Copy all links');
+  }, 2000);
+});
+$('#modalSaveLinks').addEventListener('click', async () => {
+  const p = await api.saveLinks({ text: $('#modalLinksText').value, title: state.page?.title });
+  if (p) toast(`Saved to ${p}`, 'ok');
+});
+
+$('#copyLinks').addEventListener('click', async () => {
+  await api.copy($('#linksText').value);
+  toast('Direct links copied to the clipboard.', 'ok');
+});
+$('#saveLinks').addEventListener('click', async () => {
+  const p = await api.saveLinks({ text: $('#linksText').value, title: state.page?.title });
+  if (p) toast(`Saved to ${p}`, 'ok');
+});
+
+// ---------- settings ----------
+function openSettings() {
+  const s = state.settings;
+  $('#setMode').value = s.mode;
+  $('#setDir').value = s.downloadDir;
+  $('#setSubfolder').checked = !!s.subfolderPerGame;
+  $('#setConc').value = s.concurrency;
+  $('#setResConc').value = s.resolveConcurrency;
+  $('#settingsModal').hidden = false;
+}
+function closeSettings() {
+  $('#settingsModal').hidden = true;
+}
+$('#openSettings').addEventListener('click', openSettings);
+$('#openDebug').addEventListener('click', () => api.openDebug());
+$('#closeSettings').addEventListener('click', closeSettings);
+$('#closeSettingsX').addEventListener('click', closeSettings);
+$('#settingsModal').addEventListener('mousedown', (e) => {
+  if (e.target === e.currentTarget) closeSettings();
+});
+document.querySelectorAll('[data-step]').forEach((b) =>
+  b.addEventListener('click', () => {
+    const input = document.getElementById(b.dataset.target);
+    const v = (parseInt(input.value, 10) || 0) + Number(b.dataset.step);
+    input.value = Math.min(Number(input.max), Math.max(Number(input.min), v));
+  })
+);
+$('#setDirBtn').addEventListener('click', async (e) => {
+  e.preventDefault();
+  const dir = await api.chooseDir();
+  if (dir) $('#setDir').value = dir;
+});
+$('#saveSettings').addEventListener('click', async () => {
+  state.settings = await api.saveSettings({
+    mode: $('#setMode').value,
+    downloadDir: $('#setDir').value,
+    subfolderPerGame: $('#setSubfolder').checked,
+    concurrency: $('#setConc').value,
+    resolveConcurrency: $('#setResConc').value,
+  });
+  closeSettings();
+  renderFiles();
+  toast('Settings saved.', 'ok', 3000);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#settingsModal').hidden) closeSettings();
+  if (e.key === 'Escape' && !$('#linksModal').hidden) closeLinksModal();
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
+    e.preventDefault();
+    $('#source').focus();
+    $('#source').select();
+  }
+});
+
+api.onToast((t) => toast(t.text, t.kind, 9000));
+
+// ---------- boot ----------
+(async () => {
+  hydrateIcons();
+  state.settings = await api.getSettings();
+  state.tasks = await api.listDownloads();
+  setMode(state.settings.mode === 'links' ? 'links' : 'download');
+  if (state.settings.mode === 'ask') $('#modeModal').hidden = false;
+  else $('#source').focus();
+  if (state.tasks.some((t) => t.status === 'paused')) {
+    toast('Unfinished downloads from last time are paused. Press "Resume all" to continue.', 'info', 8000);
+  }
+})();

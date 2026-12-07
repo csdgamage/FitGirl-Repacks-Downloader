@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:" />
+  <title>FF Downloader</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo"><i data-icon="zap"></i></span>
+      <div class="brand-text">
+        <span class="brand-name">FF Downloader</span>
+        <span class="brand-sub">Repack link grabber</span>
+      </div>
+    </div>
+
+    <div class="segmented" id="modeSwitch" data-mode="download" role="tablist" aria-label="Mode">
+      <span class="thumb" aria-hidden="true"></span>
+      <button id="modeDownload" role="tab" data-mode="download"><i data-icon="download"></i>Download here</button>
+      <button id="modeLinks" role="tab" data-mode="links"><i data-icon="link"></i>Links only</button>
+    </div>
+
+    <div class="topbar-end">
+      <button id="openSettings" class="btn ghost icon-only" title="Settings" aria-label="Settings"><i data-icon="sliders"></i></button>
+    </div>
+  </header>
+
+  <main id="scroller">
+    <div class="container">
+      <!-- search -->
+      <section class="hero" id="hero">
+        <div class="hero-copy">
+          <h1>Grab every part, <span class="grad-text">at full speed.</span></h1>
+          <p class="lead">Paste a repack page or fuckingfast.co links. The app finds the files, gets the links and does the rest.</p>
+        </div>
+        <div class="search" id="searchBox">
+          <span class="search-icon"><i data-icon="link"></i></span>
+          <textarea id="source" rows="1" spellcheck="false" placeholder="https://fitgirl-repacks.site/the-genesis-order/" aria-label="Repack page URL or links"></textarea>
+          <button id="fetchBtn" class="btn primary lg">
+            <span class="spinner" aria-hidden="true"></span>
+            <i data-icon="search"></i>
+            <span class="label">Find files</span>
+          </button>
+        </div>
+        <div class="hints">
+          <span><kbd>Enter</kbd> to search</span>
+          <span class="dot"></span>
+          <span><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</span>
+          <span class="dot"></span>
+          <span>One link per line</span>
+        </div>
+        <div id="fetchError" class="alert err" role="alert" hidden>
+          <i data-icon="alert"></i><span id="fetchErrorText"></span>
+        </div>
+      </section>
+
+      <!-- files -->
+      <section id="filesCard" class="card" hidden>
+        <div class="card-head">
+          <div class="title-block">
+            <span class="eyebrow"><i data-icon="package"></i>Repack</span>
+            <h2 id="gameTitle"></h2>
+            <div id="filesSummary" class="chips"></div>
+          </div>
+          <div class="pill-group" role="group" aria-label="Quick select">
+            <button id="selectMain">Required only</button>
+            <button id="selectAll">Select all</button>
+          </div>
+        </div>
+
+        <div id="linkOutput" class="link-output top" hidden>
+          <div class="link-output-head">
+            <span class="link-output-title"><i data-icon="link"></i>Direct links <span id="linksCount" class="count-badge">0</span></span>
+            <div class="row gap-8">
+              <button id="copyLinks" class="btn ghost sm"><i data-icon="copy"></i>Copy</button>
+              <button id="saveLinks" class="btn ghost sm"><i data-icon="save"></i>Save as .txt</button>
+            </div>
+          </div>
+          <textarea id="linksText" rows="6" readonly spellcheck="false"></textarea>
+          <p class="fine">Direct links expire after a while. Add them to your download manager soon.</p>
+        </div>
+
+        <div id="groups" class="groups"></div>
+
+        <footer class="action-bar">
+          <div id="downloadActions" class="action-row">
+            <button id="changeFolder" class="folder-chip" title="Change download folder">
+              <span class="folder-icon"><i data-icon="folder"></i></span>
+              <span class="folder-text">
+                <span class="folder-label">Save to</span>
+                <span id="folderPath" class="folder-path"></span>
+              </span>
+              <span class="folder-change">Change</span>
+            </button>
+            <button id="startDownload" class="btn primary lg"><i data-icon="download"></i><span class="label">Download</span></button>
+          </div>
+
+          <div id="linkActions" class="action-row" hidden>
+            <p id="linkHint" class="action-hint"><i data-icon="info"></i><span>Tip: JDownloader also accepts the <strong>page links</strong>.</span></p>
+            <div id="resolveProgress" class="resolve-progress" hidden>
+              <div class="resolve-progress-text"><span id="resolveText">Getting links…</span><span id="resolveCount" class="resolve-count"></span></div>
+              <div class="bar"><i id="resolveBar"></i></div>
+            </div>
+            <div class="row gap-8">
+              <button id="viewLinks" class="btn secondary glow-ok" hidden><i data-icon="checkCircle"></i>View links <span id="viewLinksCount" class="count-badge ok">0</span></button>
+              <button id="copyPageLinks" class="btn secondary"><i data-icon="copy"></i>Copy page links</button>
+              <button id="cancelResolve" class="btn secondary" hidden><i data-icon="stop"></i>Stop</button>
+              <button id="resolveLinks" class="btn primary"><span class="spinner" aria-hidden="true"></span><i data-icon="zap"></i><span class="label">Get direct links</span></button>
+            </div>
+          </div>
+        </footer>
+      </section>
+
+      <!-- downloads -->
+      <section id="downloadsCard" class="card" hidden>
+        <div class="card-head">
+          <div class="title-block">
+            <span class="eyebrow"><i data-icon="activity"></i>Queue</span>
+            <h2>Downloads</h2>
+          </div>
+          <div class="toolbar">
+            <button id="resumeAll" class="btn ghost sm" title="Resume all"><i data-icon="play"></i>Resume all</button>
+            <button id="pauseAll" class="btn ghost sm" title="Pause all"><i data-icon="pause"></i>Pause all</button>
+            <button id="clearDone" class="btn ghost sm" title="Remove finished items from the list"><i data-icon="check"></i>Clear finished</button>
+            <button id="openFolder" class="btn ghost sm" title="Open download folder"><i data-icon="folder"></i>Open folder</button>
+          </div>
+        </div>
+
+        <div id="dlStats" class="stats" hidden>
+          <div class="stat">
+            <span class="stat-icon speed"><i data-icon="gauge"></i></span>
+            <div><span class="stat-label">Speed</span><span id="statSpeed" class="stat-value">0 B/s</span></div>
+          </div>
+          <div class="stat">
+            <span class="stat-icon size"><i data-icon="drive"></i></span>
+            <div><span class="stat-label">Downloaded</span><span id="statSize" class="stat-value">0 B</span></div>
+          </div>
+          <div class="stat">
+            <span class="stat-icon eta"><i data-icon="clock"></i></span>
+            <div><span class="stat-label">Time left</span><span id="statEta" class="stat-value">–</span></div>
+          </div>
+          <div class="stat">
+            <span class="stat-icon done"><i data-icon="checkCircle"></i></span>
+            <div><span class="stat-label">Finished</span><span id="statDone" class="stat-value">0 / 0</span></div>
+          </div>
+          <div class="overall"><div class="bar lg"><i id="overallBar"></i></div><span id="overallPct" class="overall-pct">0%</span></div>
+        </div>
+
+        <div id="downloads" class="dl-list"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- mode choice -->
+  <div id="modeModal" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="modeTitle">
+      <div class="dialog-head">
+        <span class="logo lg"><i data-icon="zap"></i></span>
+        <div>
+          <h2 id="modeTitle">What do you want to do?</h2>
+          <p class="muted">You can switch at any time with the toggle at the top.</p>
+        </div>
+      </div>
+      <div class="choices">
+        <button class="choice" data-choose="download">
+          <span class="choice-icon violet"><i data-icon="download"></i></span>
+          <strong>Download with this app</strong>
+          <span class="choice-desc">Finds the files, gets the links and downloads them, with pause and resume.</span>
+          <span class="choice-cta">Start downloading <i data-icon="chevron"></i></span>
+        </button>
+        <button class="choice" data-choose="links">
+          <span class="choice-icon cyan"><i data-icon="link"></i></span>
+          <strong>Just get the links</strong>
+          <span class="choice-desc">Copy or save the links for JDownloader, IDM, aria2 or another download manager.</span>
+          <span class="choice-cta">Get links <i data-icon="chevron"></i></span>
+        </button>
+      </div>
+      <label class="check-row"><input type="checkbox" id="rememberMode" /><span>Remember my choice and don't ask again</span></label>
+    </div>
+  </div>
+
+  <!-- links ready -->
+  <div id="linksModal" class="modal" hidden>
+    <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="linksTitle">
+      <div class="dialog-head between">
+        <div class="row gap-14">
+          <span class="success-badge"><i data-icon="check"></i></span>
+          <div>
+            <h2 id="linksTitle">Your links are ready</h2>
+            <p class="muted">Paste them into JDownloader, IDM, aria2 or any download manager.</p>
+          </div>
+        </div>
+        <button id="closeLinksX" class="btn ghost icon-only" aria-label="Close"><i data-icon="x"></i></button>
+      </div>
+      <div id="linksFailed" class="alert warn" hidden><i data-icon="alert"></i><span id="linksFailedText"></span></div>
+      <div class="links-box">
+        <div class="links-box-head"><span><i data-icon="link"></i><span id="linksModalCount">0 links</span></span><span class="fine-inline">Direct links expire after a while. Use them soon.</span></div>
+        <textarea id="modalLinksText" rows="9" readonly spellcheck="false"></textarea>
+      </div>
+      <div class="dialog-foot">
+        <button id="modalSaveLinks" class="btn secondary"><i data-icon="save"></i>Save as .txt</button>
+        <button id="modalCopyLinks" class="btn primary lg"><i data-icon="copy"></i><span class="label">Copy all links</span></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- settings -->
+  <div id="settingsModal" class="modal" hidden>
+    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="dialog-head between">
+        <h2 id="settingsTitle">Settings</h2>
+        <button id="closeSettingsX" class="btn ghost icon-only" aria-label="Close"><i data-icon="x"></i></button>
+      </div>
+
+      <div class="settings">
+        <div class="setting">
+          <div class="setting-text"><span class="setting-title">On startup</span><span class="setting-desc">What the app does when it opens</span></div>
+          <select id="setMode">
+            <option value="ask">Ask every time</option>
+            <option value="download">Download with this app</option>
+            <option value="links">Just get the links</option>
+          </select>
+        </div>
+
+        <div class="setting column">
+          <div class="setting-text"><span class="setting-title">Download folder</span><span class="setting-desc">Where finished files are saved</span></div>
+          <div class="row gap-8">
+            <input id="setDir" type="text" readonly />
+            <button id="setDirBtn" class="btn secondary"><i data-icon="folder"></i>Browse</button>
+          </div>
+        </div>
+
+        <label class="setting clickable">
+          <div class="setting-text"><span class="setting-title">Folder per game</span><span class="setting-desc">Put each game's files in its own folder</span></div>
+          <input type="checkbox" id="setSubfolder" class="switch" />
+        </label>
+
+        <div class="setting">
+          <div class="setting-text"><span class="setting-title">Downloads at once</span><span class="setting-desc">1 to 8 files in parallel</span></div>
+          <div class="stepper">
+            <button data-step="-1" data-target="setConc" aria-label="Less">−</button>
+            <input id="setConc" type="number" min="1" max="8" />
+            <button data-step="1" data-target="setConc" aria-label="More">+</button>
+          </div>
+        </div>
+
+        <div class="setting">
+          <div class="setting-text"><span class="setting-title">Link lookups at once</span><span class="setting-desc">Higher is faster but may hit the hoster's rate limit</span></div>
+          <div class="stepper">
+            <button data-step="-1" data-target="setResConc" aria-label="Less">−</button>
+            <input id="setResConc" type="number" min="1" max="4" />
+            <button data-step="1" data-target="setResConc" aria-label="More">+</button>
+          </div>
+        </div>
+
+        <div class="setting">
+          <div class="setting-text"><span class="setting-title">Troubleshooting</span><span class="setting-desc">Screenshots and logs from failed link lookups</span></div>
+          <button id="openDebug" class="btn secondary"><i data-icon="wrench"></i>Open folder</button>
+        </div>
+      </div>
+
+      <div class="dialog-foot">
+        <button id="closeSettings" class="btn ghost">Cancel</button>
+        <button id="saveSettings" class="btn primary">Save changes</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
