@@ -63,7 +63,7 @@ Get the latest version from the **[Releases page](https://github.com/csdgamage/F
 |---|---|---|
 | **Windows** 10 / 11 | `FR-Downloader-Setup-x.y.z.exe` | Installer (recommended) |
 | | `FR-Downloader-x.y.z-portable.exe` | No install, run from anywhere |
-| **macOS** Apple Silicon (M1–M4) | `FR-Downloader-x.y.z-mac-arm64.dmg` | |
+| **macOS** Apple Silicon (M1 and newer) | `FR-Downloader-x.y.z-mac-arm64.dmg` | |
 | **macOS** Intel | `FR-Downloader-x.y.z-mac-x64.dmg` | |
 | **Linux** (any distro) | `FR-Downloader-x.y.z-linux-x86_64.AppImage` | Portable, no install |
 | **Linux** Debian / Ubuntu / Mint | `FR-Downloader-x.y.z-linux-amd64.deb` | |
