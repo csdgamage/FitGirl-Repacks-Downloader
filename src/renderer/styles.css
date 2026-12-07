@@ -191,7 +191,11 @@ kbd {
 .brand-text { display: flex; flex-direction: column; line-height: 1.2; }
 .brand-name { font-weight: 700; font-size: 14.5px; letter-spacing: -0.01em; }
 .brand-sub { font-size: 11.5px; color: var(--text-3); }
-.topbar-end { display: flex; justify-content: flex-end; }
+.topbar-end { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
+.update-btn { background: var(--ok-bg); color: var(--ok); border-color: rgba(52, 211, 153, 0.35); }
+.update-btn:hover:not(:disabled) { background: rgba(52, 211, 153, 0.2); }
+.version-tag { margin-left: 6px; font: 600 11px var(--mono); color: var(--text-3); }
+.setting-desc.err { color: #fca5a5; }
 
 .segmented {
   position: relative;

@@ -5,6 +5,9 @@
 #   2. git tag v1.0.1 && git push origin v1.0.1
 # The release appears under "Releases" when all three builds finish (about 10 minutes).
 # You can also start it by hand from the Actions tab ("Run workflow"); that builds without publishing.
+#
+# Auto-update: installed apps read latest.yml / latest-mac.yml / latest-linux.yml from the newest
+# release, so those files (and the .blockmap files used for smaller downloads) must be attached too.
 
 name: Build and release
 
@@ -48,6 +51,8 @@ jobs:
             dist/*.zip
             dist/*.AppImage
             dist/*.deb
+            dist/*.blockmap
+            dist/latest*.yml
           if-no-files-found: error
 
   release:

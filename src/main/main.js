@@ -5,6 +5,7 @@ const store = require('./store');
 const { scrape } = require('./scraper');
 const { Resolver } = require('./resolver');
 const { DownloadManager, sanitize } = require('./downloader');
+const { setupUpdater } = require('./updater');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -16,6 +17,7 @@ let ses = null;
 let resolver = null;
 let manager = null;
 let linkJob = null; // current "links only" resolve job
+let updater = null;
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -82,9 +84,12 @@ function updateProgressBar() {
   if (!win || win.isDestroyed()) return;
   const live = manager.tasks.filter((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
   if (!live.length) return win.setProgressBar(-1);
-  const total = live.reduce((a, t) => a + (t.total || 0), 0);
+  // Parts that haven't started have no size yet: count them at the average known part size.
+  const known = manager.tasks.filter((t) => t.total);
+  const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
+  const total = live.reduce((a, t) => a + (t.total || Math.max(avg, t.received || 0)), 0);
   const got = live.reduce((a, t) => a + (t.received || 0), 0);
-  win.setProgressBar(total ? got / total : 2); // 2 = indeterminate
+  win.setProgressBar(total ? Math.min(1, got / total) : 2); // 2 = indeterminate
 }
 
 function notifyWhenAllDone() {
@@ -190,6 +195,11 @@ function registerIpc() {
   ipcMain.handle('shell:openExternal', (_e, url) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
   });
+
+  ipcMain.handle('update:get', () => updater.getState());
+  ipcMain.handle('update:check', () => updater.check());
+  ipcMain.handle('update:install', () => updater.install());
+  ipcMain.handle('update:openPage', () => updater.openReleasePage());
 }
 
 // ---------- lifecycle ----------
@@ -202,6 +212,7 @@ app.on('second-instance', () => {
 
 app.whenReady().then(() => {
   setupSession();
+  updater = setupUpdater({ send });
   registerIpc();
   createWindow();
   app.on('activate', () => {

@@ -45,6 +45,7 @@ const ICONS = {
   gauge: '<path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   drive: '<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  arrowUp: '<circle cx="12" cy="12" r="10"/><polyline points="16 12 12 8 8 12"/><line x1="12" y1="16" x2="12" y2="8"/>',
   inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
 };
 
@@ -172,12 +173,19 @@ document.querySelectorAll('.segmented button').forEach((b) => b.addEventListener
 // ---------- view tabs ----------
 const ACTIVE = ['downloading', 'resolving'];
 
+// A part's size is only known once its download starts. Repack parts are cut to the same size,
+// so parts that haven't started yet are counted at the average size of the known ones.
 function overallProgress(tasks) {
+  const known = tasks.filter((t) => t.total);
+  const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
+  const sizeOf = (t) => t.total || Math.max(avg, t.received || 0);
   const done = tasks.filter((t) => t.status === 'done').length;
   const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
-  const tot = tasks.reduce((a, t) => a + (t.total || 0), 0);
-  const pct = tot ? (got / tot) * 100 : tasks.length && done === tasks.length ? 100 : 0;
-  return { done, got, tot, pct };
+  const tot = tasks.reduce((a, t) => a + sizeOf(t), 0);
+  const remaining = tasks.reduce((a, t) => a + (t.status === 'done' ? 0 : Math.max(0, sizeOf(t) - (t.received || 0))), 0);
+  const estimated = known.length < tasks.length;
+  const pct = tasks.length && done === tasks.length ? 100 : tot ? Math.min(100, (got / tot) * 100) : 0;
+  return { done, got, tot, remaining, estimated, sizeKnown: avg > 0, pct };
 }
 
 function renderTabs() {
@@ -495,12 +503,13 @@ function renderDownloads() {
   // stats
   const active = tasks.filter((t) => t.status === 'downloading');
   const speed = active.reduce((a, t) => a + (t.speed || 0), 0);
-  const { done, got, tot, pct: overall } = overallProgress(tasks);
-  const unfinished = tasks.filter((t) => t.status !== 'done' && t.total);
-  const remaining = unfinished.reduce((a, t) => a + (t.total - t.received), 0);
+  const { done, got, tot, remaining, estimated, sizeKnown, pct: overall } = overallProgress(tasks);
+  const approx = estimated ? '~' : '';
   setText($('#statSpeed'), `${bytes(speed)}/s`);
-  setText($('#statSize'), tot ? `${bytes(got)} / ${bytes(tot)}` : bytes(got));
-  setText($('#statEta'), speed && remaining ? eta(remaining / speed) : done === tasks.length ? 'Done' : '–');
+  setText($('#statSize'), sizeKnown ? `${bytes(got)} / ${approx}${bytes(tot)}` : bytes(got));
+  setText($('#statEta'), done === tasks.length ? 'Done' : speed && remaining && sizeKnown ? `${approx}${eta(remaining / speed)}` : '–');
+  const why = estimated ? 'Estimated: parts that have not started yet are counted at the average part size.' : '';
+  if ($('#statSize').title !== why) $('#statSize').title = $('#statEta').title = why;
   setText($('#statDone'), `${done} / ${tasks.length}`);
   $('#overallBar').style.width = overall.toFixed(2) + '%';
   setText($('#overallPct'), `${Math.floor(overall)}%`);
@@ -741,11 +750,72 @@ document.addEventListener('keydown', (e) => {
 
 api.onToast((t) => toast(t.text, t.kind, 9000));
 
+// ---------- updates ----------
+// status: dev | idle | checking | latest | downloading | ready | available | error
+let update = { status: 'idle' };
+
+function updateStatusText(u) {
+  switch (u.status) {
+    case 'dev': return 'Updates are off when running from source';
+    case 'checking': return 'Checking for updates…';
+    case 'latest': return 'You have the latest version';
+    case 'downloading': return `Downloading version ${u.latest}… ${u.percent || 0}%`;
+    case 'ready': return `Version ${u.latest} is ready. It installs when you restart the app`;
+    case 'available': return `Version ${u.latest} is out. Download it from the release page`;
+    case 'error': return `Could not check for updates: ${u.error}`;
+    default: return 'New versions install by themselves';
+  }
+}
+
+function renderUpdate(u) {
+  const prev = update.status;
+  update = u;
+  setText($('#appVersion'), u.current ? `v${u.current}` : '');
+  setText($('#updateStatus'), updateStatusText(u));
+  $('#updateStatus').classList.toggle('err', u.status === 'error');
+
+  const btn = $('#updateBtn');
+  btn.hidden = !['ready', 'available'].includes(u.status);
+  btn.classList.toggle('glow-ok', u.status === 'ready');
+  setText(btn.querySelector('.label'), u.status === 'ready' ? 'Restart to update' : `Update to ${u.latest}`);
+  btn.title = u.status === 'ready' ? `Install version ${u.latest} now` : 'Open the download page';
+
+  const check = $('#checkUpdates');
+  check.disabled = u.status === 'dev' || u.status === 'downloading';
+  check.classList.toggle('loading', u.status === 'checking');
+  setText(check.querySelector('.label'), u.status === 'ready' ? 'Restart now' : u.status === 'available' ? 'Download' : 'Check now');
+
+  if (u.status !== prev) {
+    if (u.status === 'ready') toast(`Version ${u.latest} is ready. Press "Restart to update", or it installs next time you close the app.`, 'ok', 10000);
+    if (u.status === 'available') toast(`Version ${u.latest} is available. Press "Update" at the top to get it.`, 'info', 10000);
+  }
+}
+
+function installUpdate() {
+  const busy = state.tasks.some((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+  if (busy && !confirm('Restarting pauses your downloads. They continue from where they stopped after the update. Restart now?')) return;
+  api.installUpdate();
+}
+
+function updateAction() {
+  if (update.status === 'ready') return installUpdate();
+  if (update.status === 'available') return api.openReleasePage();
+}
+
+$('#updateBtn').addEventListener('click', updateAction);
+$('#checkUpdates').addEventListener('click', async () => {
+  if (['ready', 'available'].includes(update.status)) return updateAction();
+  const u = await api.checkForUpdates();
+  if (u.status === 'latest') toast("You're on the latest version.", 'ok', 3000);
+});
+api.onUpdateState(renderUpdate);
+
 // ---------- boot ----------
 (async () => {
   hydrateIcons();
   state.settings = await api.getSettings();
   state.tasks = await api.listDownloads();
+  renderUpdate(await api.getUpdateState());
   state.view = state.tasks.length ? 'downloads' : 'files';
   setMode(state.settings.mode === 'links' ? 'links' : 'download');
   if (state.settings.mode === 'ask') $('#modeModal').hidden = false;

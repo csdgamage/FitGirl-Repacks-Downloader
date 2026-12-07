@@ -1,7 +1,7 @@
 {
   "name": "fr-downloader",
   "productName": "FR Downloader",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Free desktop app that turns a repack page into direct FuckingFast download links, then downloads them or exports them for JDownloader, IDM or aria2.",
   "main": "src/main/main.js",
   "desktopName": "fr-downloader.desktop",
@@ -41,6 +41,14 @@
     "appId": "io.github.frdownloader.app",
     "productName": "FR Downloader",
     "artifactName": "FR-Downloader-${version}-${os}-${arch}.${ext}",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "csdgamage",
+        "repo": "FitGirl-Repacks-Downloader",
+        "releaseType": "release"
+      }
+    ],
     "files": [
       "src/**/*",
       "package.json"
@@ -99,5 +107,8 @@
     "dmg": {
       "title": "FR Downloader ${version}"
     }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
   }
 }

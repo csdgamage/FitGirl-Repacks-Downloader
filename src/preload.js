@@ -28,4 +28,9 @@ contextBridge.exposeInMainWorld('api', {
   onDownloads: on('downloads:update'),
   onLinkProgress: on('links:progress'),
   onToast: on('toast'),
+  getUpdateState: invoke('update:get'),
+  checkForUpdates: invoke('update:check'),
+  installUpdate: invoke('update:install'),
+  openReleasePage: invoke('update:openPage'),
+  onUpdateState: on('update:state'),
 });

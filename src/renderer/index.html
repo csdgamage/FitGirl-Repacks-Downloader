@@ -23,6 +23,7 @@
     </div>
 
     <div class="topbar-end">
+      <button id="updateBtn" class="btn sm update-btn" hidden><i data-icon="arrowUp"></i><span class="label">Update</span></button>
       <button id="openSettings" class="btn ghost icon-only" title="Settings" aria-label="Settings"><i data-icon="sliders"></i></button>
     </div>
   </header>
@@ -272,6 +273,11 @@
             <input id="setResConc" type="number" min="1" max="4" />
             <button data-step="1" data-target="setResConc" aria-label="More">+</button>
           </div>
+        </div>
+
+        <div class="setting">
+          <div class="setting-text"><span class="setting-title">Updates <span id="appVersion" class="version-tag"></span></span><span id="updateStatus" class="setting-desc">New versions install by themselves</span></div>
+          <button id="checkUpdates" class="btn secondary"><span class="spinner" aria-hidden="true"></span><i data-icon="retry"></i><span class="label">Check now</span></button>
         </div>
 
         <div class="setting">

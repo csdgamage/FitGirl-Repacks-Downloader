@@ -52,6 +52,7 @@ FR Downloader is a free desktop app that finds all the FuckingFast parts on a re
 | 🚀 **Parallel downloads** | Download up to 8 parts at once, with live speed, progress and time left for each part and for the whole game. |
 | 🔗 **Links-only mode** | Just want the links? Copy them or save them as a `.txt` for JDownloader, IDM, aria2, Free Download Manager and others. |
 | 🗂️ **Tidy folders** | Each game gets its own folder. Unfinished files end in `.part`, so you can always tell what is complete. |
+| 🔄 **Automatic updates** | New versions download in the background and install when you restart the app (Windows installer and Linux AppImage). Other builds show a notice with a link to the new version. |
 | 🖥️ **Windows, macOS, Linux** | One app, the same features everywhere. No account, no ads, no tracking. |
 
 ## Download
@@ -185,6 +186,7 @@ Open **Settings** with the sliders button in the top-right corner of the window.
 | **Folder per game** | Put each game in its own sub-folder | On |
 | **Downloads at once** | How many parts download in parallel (1–8) | 3 |
 | **Link lookups at once** | How many hoster pages are opened in parallel (1–4). Higher is faster but can trigger the hoster's rate limit | 2 |
+| **Updates** | Shows your version and checks for a new one. Updates are also checked on startup and every 4 hours | |
 | **Troubleshooting** | Opens the folder with screenshots and logs of failed link lookups | |
 
 Settings and the download queue are stored in:
@@ -295,6 +297,8 @@ Releases are built automatically for all three systems by GitHub Actions:
    git push origin main v1.0.1
    ```
 3. About 10 minutes later, the installers for Windows, macOS and Linux appear on the [Releases page](https://github.com/csdgamage/FitGirl-Repacks-Downloader/releases).
+
+Installed apps find the new version through the `latest.yml`, `latest-mac.yml` and `latest-linux.yml` files attached to the newest release, so keep them in every release.
 
 ## How it works
 
