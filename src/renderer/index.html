@@ -56,8 +56,27 @@
         </div>
       </section>
 
+      <!-- view tabs -->
+      <nav id="viewTabs" class="tabs" role="tablist" aria-label="View" hidden>
+        <button id="tabFiles" class="tab" role="tab" data-view="files" aria-controls="filesCard">
+          <i data-icon="package"></i>Files<span id="tabFilesBadge" class="tab-badge"></span>
+        </button>
+        <button id="tabDownloads" class="tab" role="tab" data-view="downloads" aria-controls="downloadsCard">
+          <i data-icon="download"></i>Downloads<span id="tabDlBadge" class="tab-badge"></span>
+        </button>
+      </nav>
+
+      <!-- files: nothing searched yet -->
+      <section id="filesEmpty" class="card" role="tabpanel" hidden>
+        <div class="empty">
+          <span class="empty-art"><i data-icon="search"></i></span>
+          <strong>No repack loaded</strong>
+          <span>Paste a repack page or fuckingfast.co links above and press Find files.</span>
+        </div>
+      </section>
+
       <!-- files -->
-      <section id="filesCard" class="card" hidden>
+      <section id="filesCard" class="card" role="tabpanel" hidden>
         <div class="card-head">
           <div class="title-block">
             <span class="eyebrow"><i data-icon="package"></i>Repack</span>
@@ -114,7 +133,7 @@
       </section>
 
       <!-- downloads -->
-      <section id="downloadsCard" class="card" hidden>
+      <section id="downloadsCard" class="card" role="tabpanel" hidden>
         <div class="card-head">
           <div class="title-block">
             <span class="eyebrow"><i data-icon="activity"></i>Queue</span>

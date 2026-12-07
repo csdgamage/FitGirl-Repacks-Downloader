@@ -10,6 +10,7 @@ const state = {
   collapsed: new Set(),
   tasks: [],
   resolveJob: null, // pageUrls of the running "get direct links" job
+  view: 'files', // 'files' | 'downloads'
 };
 
 // ---------- icons (stroke icons, 24px grid) ----------
@@ -168,6 +169,64 @@ document.querySelectorAll('[data-choose]').forEach((btn) =>
 );
 document.querySelectorAll('.segmented button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
+// ---------- view tabs ----------
+const ACTIVE = ['downloading', 'resolving'];
+
+function overallProgress(tasks) {
+  const done = tasks.filter((t) => t.status === 'done').length;
+  const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
+  const tot = tasks.reduce((a, t) => a + (t.total || 0), 0);
+  const pct = tot ? (got / tot) * 100 : tasks.length && done === tasks.length ? 100 : 0;
+  return { done, got, tot, pct };
+}
+
+function renderTabs() {
+  const tasks = state.tasks;
+  // The Downloads tab only matters in download mode, or once something is in the queue.
+  const showTabs = state.mode === 'download' || tasks.length > 0;
+  if (!showTabs) state.view = 'files';
+  const view = state.view;
+
+  $('#viewTabs').hidden = !showTabs;
+  document.querySelectorAll('#viewTabs .tab').forEach((b) => {
+    const on = b.dataset.view === view;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on);
+  });
+  $('#filesCard').hidden = view !== 'files' || !state.page;
+  $('#filesEmpty').hidden = view !== 'files' || !!state.page || !showTabs;
+  $('#downloadsCard').hidden = view !== 'downloads';
+
+  setText($('#tabFilesBadge'), state.page ? String(state.page.files.length) : '');
+
+  const badge = $('#tabDlBadge');
+  let text = '';
+  let kind = '';
+  if (tasks.some((t) => ACTIVE.includes(t.status))) {
+    text = `${Math.floor(overallProgress(tasks).pct)}%`;
+    kind = 'live';
+  } else if (tasks.length) {
+    text = String(tasks.length);
+    if (tasks.some((t) => t.status === 'error')) kind = 'err';
+    else if (tasks.every((t) => t.status === 'done')) kind = 'ok';
+  }
+  setText(badge, text);
+  const cls = `tab-badge ${kind}`.trim();
+  if (badge.className !== cls) badge.className = cls;
+}
+
+function setView(view) {
+  if (state.view === view) return renderTabs();
+  state.view = view;
+  renderTabs();
+  // If the list was scrolled down, jump back so the new panel starts right under the tabs.
+  const sc = $('#scroller');
+  const anchor = $('#hero').offsetTop + $('#hero').offsetHeight;
+  if (sc.scrollTop > anchor) sc.scrollTop = anchor;
+}
+
+document.querySelectorAll('#viewTabs .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+
 // ---------- search ----------
 function autosize() {
   const ta = $('#source');
@@ -194,9 +253,9 @@ async function fetchPage() {
     state.collapsed = new Set(groups().filter(([g]) => g !== 'main').map(([g]) => g));
     $('#linksText').value = '';
     $('#linkOutput').hidden = true;
-    $('#filesCard').hidden = false;
     $('#hero').classList.add('compact');
     renderFiles();
+    setView('files');
   } catch (err) {
     $('#fetchErrorText').textContent = cleanErr(err);
     $('#fetchError').hidden = false;
@@ -220,7 +279,7 @@ function linkPill(ls) {
   if (ls.state === 'queued') return '<span class="pill">Queued</span>';
   if (ls.state === 'resolving') return '<span class="pill warn live">Looking up</span>';
   if (ls.state === 'done') return '<span class="pill ok">Link ready</span>';
-  if (ls.state === 'error') return `<span class="pill err" title="${esc(ls.error)}">${esc(ls.error)}</span>`;
+  if (ls.state === 'error') return `<span class="pill err" title="${esc(ls.error)}">Failed</span>`;
   return '';
 }
 
@@ -245,7 +304,6 @@ function renderFiles() {
           const on = state.selected.has(f.pageUrl);
           return `<label class="file ${on ? 'on' : ''}">
             <input type="checkbox" data-file="${esc(f.pageUrl)}" ${on ? 'checked' : ''} />
-            <span class="file-icon">${icon('archive')}</span>
             <span class="fname" title="${esc(f.name)}">${esc(f.name)}</span>
             ${linkPill(state.linkStates[f.pageUrl])}
             ${partOf(f.name) ? `<span class="part">${partOf(f.name)}</span>` : ''}
@@ -325,8 +383,7 @@ $('#startDownload').addEventListener('click', async () => {
   if (!files.length) return;
   const { added, dir } = await api.addDownloads({ title: state.page.sourceUrl ? state.page.title : '', files });
   toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}` : 'Those files are already in the queue.', added ? 'ok' : 'info');
-  $('#downloadsCard').hidden = false;
-  setTimeout(() => $('#downloadsCard').scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+  setView('downloads');
 });
 
 const STATUS = {
@@ -360,9 +417,11 @@ function buildRow(t) {
   el.innerHTML = `
     <div class="dl-icon"></div>
     <div class="dl-main">
-      <div class="dl-top"><span class="dl-name"></span><span class="pill"></span></div>
+      <div class="dl-top">
+        <span class="dl-name"></span><span class="part"></span><span class="pill"></span>
+        <span class="dl-meta"><span class="m-size"></span><span class="m-speed"></span><span class="m-eta"></span><span class="m-pct"></span></span>
+      </div>
       <div class="bar"><i></i></div>
-      <div class="dl-meta"><span class="m-size"></span><span class="m-speed"></span><span class="m-eta"></span><span class="m-pct"></span></div>
       <div class="dl-err"></div>
     </div>
     <div class="dl-actions"></div>`;
@@ -370,6 +429,7 @@ function buildRow(t) {
     icon: el.querySelector('.dl-icon'),
     name: el.querySelector('.dl-name'),
     pill: el.querySelector('.pill'),
+    part: el.querySelector('.part'),
     bar: el.querySelector('.bar > i'),
     size: el.querySelector('.m-size'),
     speed: el.querySelector('.m-speed'),
@@ -380,6 +440,7 @@ function buildRow(t) {
   };
   el._.name.textContent = t.name;
   el._.name.title = t.savePath;
+  el._.part.textContent = partOf(t.name);
   return el;
 }
 
@@ -403,10 +464,8 @@ function updateRow(el, t) {
   if (t.status === 'downloading') {
     speed = `${bytes(t.speed)}/s`;
     left = t.total && t.speed ? `${eta((t.total - t.received) / t.speed)} left` : '';
-  } else if (t.status === 'resolving') {
-    left = 'Getting the download link…';
-  } else if (t.status === 'queued') {
-    left = t.error ? `Retrying soon (attempt ${t.attempts + 1} of 5)` : 'Waiting for a free slot';
+  } else if (t.status === 'queued' && t.error) {
+    left = `Retry ${t.attempts + 1} of 5`;
   }
   setText(r.size, t.status === 'done' ? bytes(t.total) : sizeText);
   setText(r.speed, speed);
@@ -418,7 +477,7 @@ function updateRow(el, t) {
 function renderDownloads() {
   const tasks = state.tasks;
   const list = $('#downloads');
-  $('#downloadsCard').hidden = !(state.mode === 'download' || tasks.length);
+  renderTabs();
   $('#dlStats').hidden = !tasks.length;
 
   if (!tasks.length) {
@@ -436,16 +495,13 @@ function renderDownloads() {
   // stats
   const active = tasks.filter((t) => t.status === 'downloading');
   const speed = active.reduce((a, t) => a + (t.speed || 0), 0);
-  const done = tasks.filter((t) => t.status === 'done').length;
-  const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
-  const tot = tasks.reduce((a, t) => a + (t.total || 0), 0);
+  const { done, got, tot, pct: overall } = overallProgress(tasks);
   const unfinished = tasks.filter((t) => t.status !== 'done' && t.total);
   const remaining = unfinished.reduce((a, t) => a + (t.total - t.received), 0);
   setText($('#statSpeed'), `${bytes(speed)}/s`);
   setText($('#statSize'), tot ? `${bytes(got)} / ${bytes(tot)}` : bytes(got));
   setText($('#statEta'), speed && remaining ? eta(remaining / speed) : done === tasks.length ? 'Done' : '–');
   setText($('#statDone'), `${done} / ${tasks.length}`);
-  const overall = tot ? (got / tot) * 100 : done === tasks.length ? 100 : 0;
   $('#overallBar').style.width = overall.toFixed(2) + '%';
   setText($('#overallPct'), `${Math.floor(overall)}%`);
 
@@ -529,8 +585,8 @@ function openLinksModal(failed) {
   setText($('#linksTitle'), n === 1 ? 'Your link is ready' : `${n} links are ready`);
   $('#linksFailed').hidden = !failed;
   setText($('#linksFailedText'), failed ? (failed === 1
-      ? '1 file failed. The reason is shown next to it in the file list. Press "Get direct links" again to retry it.'
-      : `${failed} files failed. The reasons are shown in the file list. Press "Get direct links" again to retry them.`) : '');
+      ? '1 file failed. Hover its "Failed" tag in the file list to see why. Press "Get direct links" again to retry it.'
+      : `${failed} files failed. Hover a "Failed" tag in the file list to see why. Press "Get direct links" again to retry them.`) : '');
   const copy = $('#modalCopyLinks');
   copy.classList.remove('copied');
   setText(copy.querySelector('.label'), 'Copy all links');
@@ -584,7 +640,7 @@ $('#resolveLinks').addEventListener('click', async () => {
   } else if (outcome.cancelled) {
     toast('Stopped getting links.', 'warn');
   } else {
-    toast(`Could not get any links (${plural(failed, 'file')} failed). Check the file list for the reason.`, 'err', 9000);
+    toast(`Could not get any links (${plural(failed, 'file')} failed). Hover a "Failed" tag in the file list to see why.`, 'err', 9000);
   }
 });
 $('#cancelResolve').addEventListener('click', () => api.cancelLinks());
@@ -690,6 +746,7 @@ api.onToast((t) => toast(t.text, t.kind, 9000));
   hydrateIcons();
   state.settings = await api.getSettings();
   state.tasks = await api.listDownloads();
+  state.view = state.tasks.length ? 'downloads' : 'files';
   setMode(state.settings.mode === 'links' ? 'links' : 'download');
   if (state.settings.mode === 'ask') $('#modeModal').hidden = false;
   else $('#source').focus();
