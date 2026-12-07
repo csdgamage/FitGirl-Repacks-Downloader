@@ -90,6 +90,8 @@
           </div>
         </div>
 
+        <!-- only this part scrolls; the header and the action bar stay put -->
+        <div id="filesScroll" class="list-scroll">
         <div id="linkOutput" class="link-output top" hidden>
           <div class="link-output-head">
             <span class="link-output-title"><i data-icon="link"></i>Direct links <span id="linksCount" class="count-badge">0</span></span>
@@ -103,6 +105,7 @@
         </div>
 
         <div id="groups" class="groups"></div>
+        </div>
 
         <footer class="action-bar">
           <div id="downloadActions" class="action-row">
@@ -168,7 +171,7 @@
           <div class="overall"><div class="bar lg"><i id="overallBar"></i></div><span id="overallPct" class="overall-pct">0%</span></div>
         </div>
 
-        <div id="downloads" class="dl-list"></div>
+        <div id="downloads" class="dl-list list-scroll"></div>
       </section>
     </div>
   </main>

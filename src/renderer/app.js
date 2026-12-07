@@ -196,6 +196,8 @@ function renderTabs() {
   const view = state.view;
 
   $('#viewTabs').hidden = !showTabs;
+  // Give the lists the room once there's something to show.
+  $('#hero').classList.toggle('compact', !!state.page || tasks.length > 0);
   document.querySelectorAll('#viewTabs .tab').forEach((b) => {
     const on = b.dataset.view === view;
     b.classList.toggle('active', on);
@@ -227,10 +229,6 @@ function setView(view) {
   if (state.view === view) return renderTabs();
   state.view = view;
   renderTabs();
-  // If the list was scrolled down, jump back so the new panel starts right under the tabs.
-  const sc = $('#scroller');
-  const anchor = $('#hero').offsetTop + $('#hero').offsetHeight;
-  if (sc.scrollTop > anchor) sc.scrollTop = anchor;
 }
 
 document.querySelectorAll('#viewTabs .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
@@ -261,8 +259,8 @@ async function fetchPage() {
     state.collapsed = new Set(groups().filter(([g]) => g !== 'main').map(([g]) => g));
     $('#linksText').value = '';
     $('#linkOutput').hidden = true;
-    $('#hero').classList.add('compact');
     renderFiles();
+    $('#filesScroll').scrollTop = 0;
     setView('files');
   } catch (err) {
     $('#fetchErrorText').textContent = cleanErr(err);
@@ -522,7 +520,9 @@ function renderDownloads() {
       rowCache.delete(id);
     }
   }
-  tasks.forEach((t, i) => {
+  // Finished parts drop to the bottom so the ones still in progress stay in view.
+  const ordered = [...tasks.filter((t) => t.status !== 'done'), ...tasks.filter((t) => t.status === 'done')];
+  ordered.forEach((t, i) => {
     let el = rowCache.get(t.id);
     if (!el) {
       el = buildRow(t);

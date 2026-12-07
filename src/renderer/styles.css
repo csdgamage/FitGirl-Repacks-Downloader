@@ -240,8 +240,14 @@ kbd {
 .segmented button.active { color: var(--text); }
 
 /* ---------- layout ---------- */
-main { position: relative; z-index: 1; flex: 1; overflow-y: auto; scroll-behavior: smooth; }
-.container { max-width: 1000px; margin: 0 auto; padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 14px; }
+/* The page itself doesn't scroll: the search, tabs, card headers and action bar stay in place and
+   only the file list / download list scroll. main only scrolls as a fallback in a very short window. */
+main { position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto; }
+.container { max-width: 1000px; height: 100%; min-height: 480px; margin: 0 auto; padding: 20px 32px 24px; display: flex; flex-direction: column; gap: 14px; }
+#filesCard, #downloadsCard { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+#filesCard > :not(.list-scroll), #downloadsCard > :not(.list-scroll) { flex-shrink: 0; }
+.list-scroll { flex: 1; min-height: 80px; overflow-y: auto; overscroll-behavior: contain; }
+#filesScroll { padding-bottom: 12px; }
 
 /* ---------- hero / search ---------- */
 .hero { display: flex; flex-direction: column; gap: 16px; padding: 8px 0 4px; }
@@ -302,9 +308,7 @@ main { position: relative; z-index: 1; flex: 1; overflow-y: auto; scroll-behavio
 
 /* ---------- view tabs ---------- */
 .tabs {
-  position: sticky;
-  top: 8px;
-  z-index: 3;
+  flex-shrink: 0;
   align-self: flex-start;
   display: flex;
   gap: 3px;
@@ -576,7 +580,7 @@ input.switch:checked::before { transform: translateX(16px); }
   outline: none;
 }
 
-.link-output.top { margin: 0 24px 16px; border-color: rgba(52, 211, 153, 0.25); background: linear-gradient(180deg, rgba(52, 211, 153, 0.06), var(--fill-1)); }
+.link-output.top { margin: 0 20px 12px; border-color: rgba(52, 211, 153, 0.25); background: linear-gradient(180deg, rgba(52, 211, 153, 0.06), var(--fill-1)); }
 .link-output.flash { animation: rise 0.3s var(--ease), flash 1.6s ease 0.2s 2; }
 @keyframes flash { 50% { box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.25); } }
 
@@ -591,9 +595,6 @@ input.switch:checked::before { transform: translateX(16px); }
 
 /* ---------- sticky action bar ---------- */
 .action-bar {
-  position: sticky;
-  bottom: 0;
-  margin-top: 12px;
   padding: 10px 20px;
   border-top: 1px solid var(--line);
   border-radius: 0 0 var(--r-xl) var(--r-xl);
