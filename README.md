@@ -211,6 +211,8 @@ Opening the app again from the Start menu, Dock or app launcher also brings the 
 
 Some mobile and home internet plans have free or unlimited data at night, for example from 12 AM to 7 AM. Turn on **Settings → Schedule → Download on a schedule**, set the start and stop times and pick the days.
 
+<p align="center"><img src="docs/screenshots/schedule.png" alt="Schedule settings: download from 12:00 AM to 7:00 AM every day" width="660" /></p>
+
 - Outside these hours, new downloads wait in the queue and show as **Scheduled**. They start by themselves when the window opens.
 - When the window ends, running downloads pause and continue from where they stopped at the next start time.
 - A window can cross midnight (for example 11 PM to 6 AM). It counts for the day it starts on.
