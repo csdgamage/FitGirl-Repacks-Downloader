@@ -1,15 +1,16 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import {
-  app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification, powerSaveBlocker, powerMonitor, Tray, Menu, nativeImage,
+  app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification, powerSaveBlocker, powerMonitor, Tray, Menu, nativeImage, screen,
   type Session,
 } from 'electron';
 import * as store from './store';
-import { scrape } from './scraper';
+import { scrape, search } from './scraper';
 import { Resolver } from './resolver';
 import { SizeProbe } from './sizes';
 import { DownloadManager, sanitize } from './downloader';
 import { setupUpdater, type Updater } from './updater';
+import { defaultBounds, fitsOnScreen, minSizeFor } from './windowSize';
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -65,9 +66,12 @@ function existingDir(p: string): string {
   return d;
 }
 
-/** Free space on the drive of `dir`, and what the unfinished downloads on that drive still need. */
-async function diskSpace(dir: string): Promise<DiskSpace> {
-  const base = existingDir(dir || store.getSettings().downloadDir || app.getPath('downloads'));
+/**
+ * Free space on the drive of the download folder, what the unfinished downloads on that drive
+ * still need, and how much of the given files is already saved.
+ */
+async function diskSpace({ title, names }: DiskSpaceRequest): Promise<DiskSpace> {
+  const base = existingDir(manager.targetDir(title || ''));
   let free: number | null = null;
   let dev: number | null = null;
   try {
@@ -90,15 +94,80 @@ async function diskSpace(dir: string): Promise<DiskSpace> {
     }
     if (dev !== null && devs.get(folder) === dev) queued += Math.max(0, sizeOf(t) - (t.received || 0));
   }
-  return { free, queued };
+  return { free, queued, onDisk: manager.onDisk(title || '', names || []) };
+}
+
+/** A picture from the web as a data: URL (the window's security policy only shows local images). */
+async function loadImage(url: string): Promise<string | null> {
+  if (!/^https?:\/\//i.test(url)) return null;
+  try {
+    const res = await ses.fetch(url);
+    const type = res.headers.get('content-type') || '';
+    if (!res.ok || !/^image\/(jpeg|png|webp|gif|avif)/i.test(type)) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 5 * 1024 * 1024) return null;
+    return `data:${type.split(';')[0]};base64,${buf.toString('base64')}`;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- window size ----------
+interface WindowState {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized?: boolean;
+}
+
+/**
+ * Where the window opens: where the user left it last time, if that still fits on a screen.
+ * The first time, it fills most of the screen it opens on (see windowSize.ts), never more.
+ */
+function windowBounds(): WindowState {
+  const saved = store.read<WindowState | null>('window.json', null);
+  if (saved && saved.x !== undefined && saved.y !== undefined && saved.width >= 400 && saved.height >= 300) {
+    const b = { x: saved.x, y: saved.y, width: saved.width, height: saved.height };
+    if (fitsOnScreen(b, screen.getAllDisplays().map((d) => d.workArea))) return saved;
+  }
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  return { ...defaultBounds(area), maximized: !!saved?.maximized };
+}
+
+/** Remembers the window's size and place (the normal size, also while maximized). */
+function trackWindowState(w: BrowserWindow): void {
+  let timer: NodeJS.Timeout | null = null;
+  const save = () => {
+    if (w.isDestroyed() || w.isMinimized() || w.isFullScreen()) return;
+    const b = w.getNormalBounds();
+    store.write('window.json', { x: b.x, y: b.y, width: b.width, height: b.height, maximized: w.isMaximized() } satisfies WindowState);
+  };
+  const later = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(save, 600);
+  };
+  w.on('resize', later);
+  w.on('move', later);
+  w.on('maximize', later);
+  w.on('unmaximize', later);
+  w.on('close', () => {
+    if (timer) clearTimeout(timer);
+    save();
+  });
 }
 
 function createWindow(): BrowserWindow {
+  const bounds = windowBounds();
+  const area = screen.getDisplayMatching({ x: bounds.x ?? 0, y: bounds.y ?? 0, width: bounds.width, height: bounds.height }).workArea;
+  const min = minSizeFor(area); // a small or scaled-up laptop screen can be under 820 x 600
   const w = new BrowserWindow({
-    width: 1100,
-    height: 760,
-    minWidth: 820,
-    minHeight: 600,
+    x: bounds.x,
+    y: bounds.y,
+    width: bounds.width,
+    height: bounds.height,
+    minWidth: min.width,
+    minHeight: min.height,
     backgroundColor: '#090b10',
     title: 'FR Downloader',
     autoHideMenuBar: true,
@@ -111,6 +180,8 @@ function createWindow(): BrowserWindow {
     },
   });
   win = w;
+  if (bounds.maximized) w.maximize();
+  trackWindowState(w);
   w.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
@@ -184,6 +255,7 @@ function queueStatus(): { text: string; live: Task[] } {
     return { text: paused ? `${paused} paused` : 'No active downloads', live };
   }
   const sc = manager.scheduleState();
+  if (sc.limitReached) return { text: `${live.length} waiting: daily limit reached`, live };
   if (!manager.canRun()) {
     const at = new Date(sc.nextChange || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     return { text: `${live.length} waiting for the schedule (${at})`, live };
@@ -360,6 +432,8 @@ function registerIpc(): void {
   });
 
   handle('page:scrape', (input) => scrape(input, fetchText));
+  handle('page:search', (query, page) => search(query, page, fetchText));
+  handle('page:image', (url) => loadImage(url));
 
   // Sizes of a few sample files (the interface estimates the rest). A new page cancels the last lookup.
   handle('page:sizes', async (pageUrls) => {
@@ -426,13 +500,16 @@ function registerIpc(): void {
   });
 
   handle('clipboard:write', (text) => clipboard.writeText(String(text)));
+  handle('clipboard:read', async () => (await clipboard.readText()).slice(0, 20000));
 
   handle('downloads:list', () => manager.snapshot());
   handle('downloads:add', (payload) => manager.add(payload));
   handle('downloads:sizes', (sizes) => manager.setExpected(sizes || {}));
-  handle('disk:space', (dir) => diskSpace(dir));
+  handle('disk:space', (req) => diskSpace(req));
   handle('downloads:action', ({ id, action }) => manager.action(id, action));
   handle('downloads:bulk', (action) => manager.bulk(action));
+  handle('downloads:game', ({ game, action }) => manager.gameAction(game, action));
+  handle('limit:override', (on) => manager.setLimitOverride(on));
 
   handle('shell:openPath', (p) => {
     fs.mkdirSync(p, { recursive: true });

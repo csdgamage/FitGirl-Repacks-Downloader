@@ -57,6 +57,40 @@ export function sanitize(name: string): string {
   return clean.slice(0, 180) || 'download';
 }
 
+/** "2026-12-08" in local time: the daily limit counts from midnight to midnight. */
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** The parts of one archive set ("Game.part01.rar" ... "Game.part76.rar" in one folder), or null. */
+function setKey(t: Task): string | null {
+  const m = /^(.*)\.part0*\d+\.rar$/i.exec(path.basename(t.savePath));
+  return m ? `${path.dirname(t.savePath)}\n${m[1].toLowerCase()}` : null;
+}
+
+/**
+ * Speed limit shared by every download: a token bucket that holds at most one second of data.
+ * reserve() books bytes and says how long to wait before passing them on.
+ */
+class RateLimiter {
+  private avail = 0;
+  private last = Date.now();
+
+  reserve(n: number, bytesPerSec: number): number {
+    const now = Date.now();
+    if (!bytesPerSec) {
+      this.avail = 0;
+      this.last = now;
+      return 0;
+    }
+    this.avail = Math.min(bytesPerSec, this.avail + ((now - this.last) / 1000) * bytesPerSec);
+    this.last = now;
+    this.avail -= n;
+    return this.avail >= 0 ? 0 : Math.ceil((-this.avail / bytesPerSec) * 1000);
+  }
+}
+
 /** Drops the runtime-only fields. */
 function plain({ _ac, _stop, _last, ...t }: LiveTask): Task {
   return t;
@@ -72,6 +106,11 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
   private readonly resolveGate: Semaphore;
   private readonly ticker: NodeJS.Timeout;
   private saveTimer: NodeJS.Timeout | null = null;
+  private readonly limiter = new RateLimiter();
+  private usage = store.read<{ day: string; bytes: number }>('usage.json', { day: today(), bytes: 0 });
+  private usageSavedAt = 0;
+  private limitOverrideDay: string | null = null; // "Download anyway" was pressed on this day
+  private limitHeld = false;
 
   constructor({ ses, resolver, getSettings }: { ses: Session; resolver: Resolver; getSettings: () => Settings }) {
     super();
@@ -115,6 +154,41 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     }, 1500);
   }
 
+  // ---------- daily limit ----------
+  /** Bytes downloaded today (a new day starts from zero). */
+  usedToday(): number {
+    if (this.usage.day !== today()) this.usage = { day: today(), bytes: 0 };
+    return this.usage.bytes;
+  }
+
+  private countUsage(n: number): void {
+    this.usedToday();
+    this.usage.bytes += n;
+  }
+
+  private saveUsage(force = false): void {
+    if (!force && Date.now() - this.usageSavedAt < 10000) return;
+    this.usageSavedAt = Date.now();
+    store.write('usage.json', this.usage);
+  }
+
+  private dailyLimitBytes(): number {
+    return Math.round((this.getSettings().dailyLimit || 0) * 1024 ** 3);
+  }
+
+  /** The daily limit is used up and "Download anyway" wasn't pressed today. */
+  limitReached(): boolean {
+    const limit = this.dailyLimitBytes();
+    return limit > 0 && this.usedToday() >= limit && this.limitOverrideDay !== today();
+  }
+
+  setLimitOverride(on: boolean): ScheduleState {
+    this.limitOverrideDay = on ? today() : null;
+    this.checkSchedule(true);
+    this.changed();
+    return this.scheduleState();
+  }
+
   // ---------- schedule ----------
   scheduleState(): ScheduleState {
     const s = this.getSettings();
@@ -126,11 +200,15 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       end: s.scheduleEnd,
       days: s.scheduleDays,
       nextChange: schedule.nextChange(s),
+      dailyLimit: this.dailyLimitBytes(),
+      usedToday: this.usedToday(),
+      limitReached: this.limitReached(),
+      limitOverride: this.limitOverrideDay === today(),
     };
   }
 
   canRun(): boolean {
-    return this.override || this.windowOpen;
+    return (this.override || this.windowOpen) && !this.limitReached();
   }
 
   setOverride(on: boolean): ScheduleState {
@@ -147,8 +225,10 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     const open = schedule.isOpen(s);
     if (!s.scheduleEnabled) this.override = false;
     const changed = open !== this.windowOpen;
-    if (changed || force) {
+    const limited = this.limitReached();
+    if (changed || force || limited !== this.limitHeld) {
       this.windowOpen = open;
+      this.limitHeld = limited;
       if (changed && open) this.override = false; // the schedule takes over again
       this.emit('schedule', this.scheduleState());
     }
@@ -156,8 +236,8 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       this.pump();
       return;
     }
-    // Outside the window: stop running parts. They go back to the queue and continue from
-    // where they stopped (the .part file is kept) when the window opens again.
+    // Outside the window, or the daily limit is used up: stop running parts. They go back to the
+    // queue and continue from where they stopped (the .part file is kept) when they may run again.
     let held = false;
     for (const t of this.tasks) {
       if (ACTIVE.has(t.status) && !t._stop) {
@@ -174,8 +254,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
   }
 
   add({ title, files }: AddDownloadsRequest): AddDownloadsResult {
-    const s = this.getSettings();
-    const dir = s.subfolderPerGame && title ? path.join(s.downloadDir, sanitize(title)) : s.downloadDir;
+    const dir = this.targetDir(title);
     let added = 0;
     for (const f of files) {
       const savePath = path.join(dir, sanitize(f.name));
@@ -211,9 +290,47 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       this.tasks.push(task);
       added++;
     }
+    this.shareExactSizes();
     this.changed();
     this.pump();
     return { added, dir };
+  }
+
+  /** The folder a game's files are saved in. */
+  targetDir(title: string): string {
+    const s = this.getSettings();
+    return s.subfolderPerGame && title ? path.join(s.downloadDir, sanitize(title)) : s.downloadDir;
+  }
+
+  /** How much of each file is already saved in the game's folder (finished file or .part). */
+  onDisk(title: string, names: string[]): Record<string, number> {
+    const dir = this.targetDir(title);
+    const out: Record<string, number> = {};
+    for (const name of names) {
+      const p = path.join(dir, sanitize(name));
+      const bytes = fs.existsSync(p + '.part') ? fileSize(p + '.part') : fileSize(p);
+      if (bytes) out[name] = bytes;
+    }
+    return out;
+  }
+
+  /**
+   * The parts of a set are cut to one size, but the hoster rounds it ("2.0GB"). Once one part has
+   * started, the server has told its exact size: the parts of its set that show the same rounded
+   * size are that big too. (The last, smaller part shows another size and keeps its own.)
+   */
+  private shareExactSizes(): void {
+    const exact = new Map<string, number>(); // set + rounded size -> exact size
+    for (const t of this.tasks) {
+      const key = setKey(t);
+      if (key && t.total && t.expected) exact.set(`${key}\n${t.expected}`, t.total);
+    }
+    if (!exact.size) return;
+    for (const t of this.tasks) {
+      const key = setKey(t);
+      const bytes = key && !t.total && t.expected ? exact.get(`${key}\n${t.expected}`) : undefined;
+      if (bytes) t.expected = bytes;
+    }
   }
 
   /** Sizes read from the hoster pages after the files were queued (pageUrl -> bytes). */
@@ -221,12 +338,14 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     let any = false;
     for (const t of this.tasks) {
       const bytes = sizes[t.pageUrl];
-      if (bytes > 0 && !t.total && t.expected !== bytes) {
+      if (bytes > 0 && !t.expected) {
         t.expected = bytes;
         any = true;
       }
     }
-    if (any) this.changed();
+    if (!any) return;
+    this.shareExactSizes();
+    this.changed();
   }
 
   action(id: string, action: TaskAction): void {
@@ -243,6 +362,46 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       this.tasks = this.tasks.filter((t) => t.status !== 'done');
       this.changed();
     }
+    // Everything off the list. Finished files always stay; deleteAll also deletes unfinished .part files.
+    if (action === 'removeAll' || action === 'deleteAll') {
+      for (const t of [...this.tasks]) this.cancel(t.id, action === 'deleteAll');
+    }
+  }
+
+  /** The same action for every part of one game (tasks share the game's title). */
+  gameAction(game: string, action: GameAction): void {
+    const parts = this.tasks.filter((t) => t.title === game);
+    if (action === 'pause') parts.forEach((t) => this.pause(t.id));
+    if (action === 'resume') parts.forEach((t) => this.resume(t.id));
+    if (action === 'remove' || action === 'delete') parts.forEach((t) => this.cancel(t.id, action === 'delete'));
+    if (action === 'up' || action === 'down' || action === 'top') this.moveGame(game, action);
+  }
+
+  /** Moves a game in the queue: its waiting parts get the free download slots before later games. */
+  private moveGame(game: string, to: 'up' | 'down' | 'top'): void {
+    const games = [...new Set(this.tasks.map((t) => t.title))];
+    const i = games.indexOf(game);
+    const j = to === 'top' ? 0 : to === 'up' ? i - 1 : i + 1;
+    if (i < 0 || j < 0 || j >= games.length) return;
+    if (i !== j) {
+      games.splice(i, 1);
+      games.splice(j, 0, game);
+      this.tasks = games.flatMap((g) => this.tasks.filter((t) => t.title === g));
+    }
+    // "Download first": hand the running slots of other games to this one. Their parts go back to
+    // the queue and continue from where they stopped.
+    if (to === 'top' && this.canRun()) {
+      let waiting = this.tasks.filter((t) => t.title === game && t.status === 'queued').length;
+      for (const t of this.tasks) {
+        if (!waiting) break;
+        if (t.title !== game && ACTIVE.has(t.status) && !t._stop) {
+          this.stop(t, 'schedule');
+          waiting--;
+        }
+      }
+    }
+    this.changed();
+    this.pump();
   }
 
   pause(id: string): void {
@@ -280,6 +439,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     for (const t of this.tasks) if (ACTIVE.has(t.status)) this.stop(t, 'pause');
     clearInterval(this.ticker);
     this.save();
+    this.saveUsage(true);
   }
 
   // ---------- internals ----------
@@ -310,7 +470,10 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     }
     this.checkSchedule();
     if (this.tasks.some((t) => t.status === 'queued' && t.retryAt)) this.pump();
-    if (any) this.emit('update');
+    if (any) {
+      this.saveUsage();
+      this.emit('update');
+    }
   }
 
   pump(): void {
@@ -413,12 +576,17 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       t.total = Number(res.headers.get('content-length') || 0);
     }
     t.received = offset;
+    this.shareExactSizes();
     this.changed();
 
     const counter = new Transform({
       transform: (chunk: Buffer, _enc, cb) => {
         t.received += chunk.length;
-        cb(null, chunk);
+        this.countUsage(chunk.length);
+        // Holding the chunk back slows the reads, so the connection itself slows down.
+        const wait = this.limiter.reserve(chunk.length, (this.getSettings().speedLimit || 0) * 1024 * 1024);
+        if (wait) setTimeout(() => cb(null, chunk), wait);
+        else cb(null, chunk);
       },
     });
     await pipeline(

@@ -48,11 +48,14 @@ FR Downloader is a free desktop app that finds all the FuckingFast parts on a re
 
 | | |
 |---|---|
-| 🔎 **One paste, every part** | Paste a repack page URL and the app lists every FuckingFast file on it. Required parts are ticked for you; optional extras (videos, languages, bonus content) are grouped and left unticked. |
+| 🔎 **One paste, every part** | Paste a repack page URL, or just type a game name to search the repack site, and the app lists every FuckingFast file on it. Required parts are ticked for you; optional extras (videos, languages, bonus content) are grouped and left unticked. Copy a repack link in your browser and the app offers to load it. |
+| 📏 **Know the size first** | See how many GB your selection needs before you download, with each optional group sized separately, plus the repack's details (original size, size after install, install time). The app warns you when the download folder's drive doesn't have room. |
 | ⚡ **Direct links, automatically** | The app opens each hoster page in a hidden browser, presses DOWNLOAD for you, skips the ad pop-ups and catches the real download link. |
 | ⏯️ **Pause, resume, retry** | Downloads continue from where they stopped, even after closing the app or losing your connection. Failed parts retry up to 5 times, and expired links are renewed on their own. |
 | 🗔 **Runs in the tray** | Closing the window keeps downloads going in the background. Open, pause, resume or quit from the tray icon. |
-| 🌙 **Download schedule** | Download only between set hours, for example when your data plan is free at night (12 AM to 7 AM). Downloads wait, then start and pause by themselves. |
+| 🌙 **Download schedule** | Download only between set hours, for example when your data plan is free at night (12 AM to 7 AM). Downloads wait, then start and pause by themselves. Time left follows the schedule, so it tells you *when* the game will be done. |
+| 📶 **Speed and data limits** | Cap the download speed, or the GB downloaded per day. |
+| 🎮 **One row per game** | The queue groups parts by game, with progress and time left for each. Pause, remove or move a game up the queue, or download one game first. |
 | 🚀 **Parallel downloads** | Download up to 8 parts at once, with live speed, progress and time left for each part and for the whole game. |
 | 🔗 **Links-only mode** | Just want the links? Copy them or save them as a `.txt` for JDownloader, IDM, aria2, Free Download Manager and others. |
 | 🗂️ **Tidy folders** | Each game gets its own folder. Unfinished files end in `.part`, so you can always tell what is complete. |
@@ -188,9 +191,12 @@ Open **Settings** with the gear button in the top-right corner of the window. Se
 | General | **On startup** | Ask every time, always download, or always get links only | Ask every time |
 | General | **Download folder** | Where files are saved | `Downloads/FR Downloader` |
 | General | **Folder per game** | Put each game in its own sub-folder | On |
+| General | **Offer links from the clipboard** | When you switch to the app with a repack link copied, offer to load it | On |
 | General | **Keep running when closed** | The close button hides the app to the tray (menu bar on macOS) and downloads keep going. Quit from the tray icon | On |
 | Downloads | **Downloads at once** | How many parts download in parallel (1–8) | 3 |
 | Downloads | **Link lookups at once** | How many hoster pages are opened in parallel (1–4). Higher is faster but can trigger the hoster's rate limit | 2 |
+| Downloads | **Speed limit** | Maximum speed for all downloads together, in MB/s. 0 means no limit | 0 |
+| Downloads | **Daily data limit** | GB downloaded per day, counted from midnight. When it's used up, downloads wait for the next day (press **Download anyway** to go past it for today). 0 means no limit | 0 |
 | Downloads | **Keep the computer awake** | Stops the computer from sleeping while downloads run or wait for the schedule (the screen can still turn off) | Off |
 | Schedule | **Download on a schedule** | Only download between a start and a stop time, on the days you pick | Off |
 | About | **Updates** | Shows your version and checks for a new one. Updates are also checked on startup and every 4 hours | |

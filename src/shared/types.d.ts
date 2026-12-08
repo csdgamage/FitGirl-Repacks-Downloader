@@ -19,12 +19,17 @@ interface Settings {
   scheduleStart: string; // "HH:MM", the computer's local time
   scheduleEnd: string; // "HH:MM"
   scheduleDays: number[]; // 0 = Sunday ... 6 = Saturday
+  speedLimit: number; // MB/s for all downloads together; 0 = no limit
+  dailyLimit: number; // GB a day (midnight to midnight); 0 = no limit
+  watchClipboard: boolean; // offer a repack link found in the clipboard
 }
 
 /** A change to the settings. Numbers may arrive as text, straight from the form's inputs. */
-type SettingsPatch = Partial<Omit<Settings, 'concurrency' | 'resolveConcurrency'>> & {
+type SettingsPatch = Partial<Omit<Settings, 'concurrency' | 'resolveConcurrency' | 'speedLimit' | 'dailyLimit'>> & {
   concurrency?: number | string;
   resolveConcurrency?: number | string;
+  speedLimit?: number | string;
+  dailyLimit?: number | string;
 };
 
 // ---------- repack pages ----------
@@ -36,10 +41,37 @@ interface RepackFile {
   size?: number; // estimated bytes from the hoster page, sent along when the file is queued
 }
 
+/** What a repack page says about the game. Every field is null when the page doesn't say. */
+interface RepackInfo {
+  cover: string | null; // image URL
+  genres: string | null;
+  companies: string | null;
+  languages: string | null;
+  originalSize: string | null; // "140.3 GB"
+  repackSize: string | null; // "from 49.5 GB"
+  installSize: string | null; // "up to 144.5 GB"
+  installTime: string | null; // "from 40 minutes ... up to 1.5 hours"
+}
+
 interface ScrapeResult {
   title: string;
   sourceUrl: string | null; // null for pasted links
   files: RepackFile[];
+  info: RepackInfo | null; // null for pasted links
+}
+
+interface SearchResult {
+  title: string;
+  url: string;
+  date: string | null; // ISO date
+  repackSize: string | null;
+  originalSize: string | null;
+  cover: string | null; // image URL
+}
+
+interface SearchPage {
+  results: SearchResult[];
+  hasMore: boolean;
 }
 
 /** A file's size as its hoster page shows it; null when it could not be read. */
@@ -67,7 +99,9 @@ interface ResolveOutcome {
 // ---------- download queue ----------
 type TaskStatus = 'queued' | 'resolving' | 'downloading' | 'paused' | 'done' | 'error';
 type TaskAction = 'pause' | 'resume' | 'retry' | 'cancel' | 'remove';
-type BulkAction = 'pauseAll' | 'resumeAll' | 'clearDone';
+type BulkAction = 'pauseAll' | 'resumeAll' | 'clearDone' | 'removeAll' | 'deleteAll';
+/** For every part of one game. up / down / top move the game in the queue. */
+type GameAction = 'pause' | 'resume' | 'remove' | 'delete' | 'up' | 'down' | 'top';
 
 interface Task {
   id: string;
@@ -102,6 +136,12 @@ interface AddDownloadsResult {
 interface DiskSpace {
   free: number | null; // bytes free on the drive of the download folder; null if unknown
   queued: number; // bytes the unfinished downloads on that drive still have to write
+  onDisk: Record<string, number>; // file name -> bytes of it already saved (finished or .part)
+}
+
+interface DiskSpaceRequest {
+  title: string; // the game's folder, as for downloads:add
+  names: string[]; // files to look for in it
 }
 
 // ---------- schedule ----------
@@ -113,6 +153,10 @@ interface ScheduleState {
   end: string;
   days: number[];
   nextChange: number | null; // when the window next opens or closes (ms), null if never
+  dailyLimit: number; // bytes a day, 0 = no limit
+  usedToday: number; // bytes downloaded since midnight
+  limitReached: boolean; // the daily limit holds the queue (and "Download anyway" wasn't pressed)
+  limitOverride: boolean; // "Download anyway" was pressed today
 }
 
 // ---------- updates ----------
@@ -143,16 +187,21 @@ interface IpcInvoke {
   'dialog:chooseDir': [[], string | null];
   'page:scrape': [[input: string], ScrapeResult];
   'page:sizes': [[pageUrls: string[]], Record<string, number | null>];
+  'page:search': [[query: string, page: number], SearchPage];
+  'page:image': [[url: string], string | null];
   'links:resolve': [[pageUrls: string[]], ResolveOutcome];
   'links:cancel': [[], void];
   'links:save': [[req: { text: string; title?: string }], string | null];
   'clipboard:write': [[text: string], void];
+  'clipboard:read': [[], string];
   'downloads:list': [[], Task[]];
   'downloads:add': [[req: AddDownloadsRequest], AddDownloadsResult];
   'downloads:sizes': [[sizes: Record<string, number>], void];
-  'disk:space': [[dir: string], DiskSpace];
+  'disk:space': [[req: DiskSpaceRequest], DiskSpace];
   'downloads:action': [[req: { id: string; action: TaskAction }], void];
   'downloads:bulk': [[action: BulkAction], void];
+  'downloads:game': [[req: { game: string; action: GameAction }], void];
+  'limit:override': [[on: boolean], ScheduleState];
   'shell:openPath': [[path: string], string];
   'shell:showItem': [[path: string], void];
   'shell:openDebug': [[], string];
@@ -186,6 +235,11 @@ interface Api {
   chooseDir: Invoke<'dialog:chooseDir'>;
   scrape: Invoke<'page:scrape'>;
   getSizes: Invoke<'page:sizes'>;
+  search: Invoke<'page:search'>;
+  loadImage: Invoke<'page:image'>;
+  readClipboard: Invoke<'clipboard:read'>;
+  gameAction: (game: string, action: GameAction) => Promise<void>;
+  setLimitOverride: Invoke<'limit:override'>;
   onSizeProgress: Listen<'sizes:progress'>;
   resolveLinks: Invoke<'links:resolve'>;
   cancelLinks: Invoke<'links:cancel'>;

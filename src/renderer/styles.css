@@ -254,7 +254,7 @@ kbd {
 /* The page itself doesn't scroll: the search, tabs, card headers and action bar stay in place and
    only the file list / download list scroll. main only scrolls as a fallback in a very short window. */
 main { position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto; }
-.container { max-width: 1000px; height: 100%; min-height: 480px; margin: 0 auto; padding: 20px 32px 24px; display: flex; flex-direction: column; gap: 14px; }
+.container { max-width: 1440px; height: 100%; min-height: 480px; margin: 0 auto; padding: 20px 32px 24px; display: flex; flex-direction: column; gap: 14px; }
 #filesCard, #downloadsCard { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 #filesCard > :not(.list-scroll), #downloadsCard > :not(.list-scroll) { flex-shrink: 0; }
 .list-scroll { flex: 1; min-height: 80px; overflow-y: auto; overscroll-behavior: contain; }
@@ -1047,11 +1047,11 @@ select {
 }
 select option { background: var(--surface-solid); }
 
-.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: var(--r-sm); overflow: hidden; background: rgba(0, 0, 0, 0.25); }
+.stepper { flex-shrink: 0; display: inline-flex; align-items: center; border: 1px solid var(--line-2); border-radius: var(--r-sm); overflow: hidden; background: rgba(0, 0, 0, 0.25); }
 .stepper button { width: 34px; height: 34px; border: 0; background: transparent; color: var(--text-2); font-size: 16px; transition: background 0.15s, color 0.15s; }
 .stepper button:hover { background: var(--fill-3); color: var(--text); }
 .stepper input {
-  width: 44px;
+  width: 56px; /* every stepper the same size, room for 5 digits */
   height: 34px;
   border: 0;
   border-inline: 1px solid var(--line);
@@ -1105,6 +1105,10 @@ select option { background: var(--surface-solid); }
 @keyframes timer { to { transform: scaleX(0); } }
 
 /* ---------- responsive ---------- */
+/* Large windows: a little more breathing room around the content. */
+@media (min-width: 1400px) {
+  .container { padding: 24px 48px 28px; gap: 16px; }
+}
 @media (max-width: 1060px) {
   .settings-btn .label { display: none; }
   .settings-btn { width: 36px; padding: 0; }
@@ -1136,4 +1140,128 @@ select option { background: var(--surface-solid); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+
+/* ---------- buttons: destructive ---------- */
+.btn.danger { background: #dc4a4a; color: #fff; border-color: transparent; }
+.btn.danger:hover:not(:disabled) { background: #e65a5a; box-shadow: 0 10px 24px -10px rgba(248, 113, 113, 0.8); }
+.btn.ghost.danger-hover:hover:not(:disabled) { background: var(--err-bg); color: var(--err); }
+.icon-btn:disabled { opacity: 0.3; cursor: default; background: transparent; }
+
+/* ---------- confirm dialog ---------- */
+.dialog.narrow { width: min(460px, 100%); gap: 16px; }
+.dialog.narrow h2 { font-size: 17px; }
+.dialog.narrow .dialog-head { align-items: flex-start; }
+.dialog.narrow .muted { font-size: 13.5px; line-height: 1.5; }
+.confirm-icon { width: 40px; height: 40px; border-radius: 11px; display: grid; place-items: center; flex-shrink: 0; background: var(--err-bg); color: var(--err); }
+.confirm-icon svg { width: 19px; height: 19px; }
+
+/* ---------- clipboard offer ---------- */
+.clip-offer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(91, 109, 255, 0.3);
+  background: var(--info-bg);
+  animation: rise 0.25s var(--ease);
+}
+.clip-icon { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; background: rgba(91, 109, 255, 0.2); color: #b4c0ff; }
+.clip-icon svg { width: 14px; height: 14px; }
+.clip-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.clip-text strong { font-size: 12.5px; font-weight: 650; }
+.clip-text span { font: 12px var(--mono); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- search results ---------- */
+#resultsCard { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+#resultsCard > :not(.list-scroll) { flex-shrink: 0; }
+.results { display: flex; flex-direction: column; gap: 2px; padding: 0 10px; }
+.result {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  transition: background 0.15s;
+}
+.result:hover { background: var(--fill-2); }
+.result.current { background: var(--fill-1); }
+.result-cover { width: 46px; height: 62px; border-radius: 7px; overflow: hidden; display: grid; place-items: center; flex-shrink: 0; background: var(--grad-soft); color: #b4c0ff; border: 1px solid rgba(139, 92, 246, 0.2); }
+.result-cover svg { width: 16px; height: 16px; }
+.result-cover img { width: 100%; height: 100%; object-fit: cover; display: block; animation: fade 0.3s ease; }
+.result-main .result-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.result-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.result-title { font-size: 13.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.result-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.result-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--line-3); }
+.result .chev { color: var(--text-3); }
+.result .chev svg { width: 16px; height: 16px; }
+.results-more { display: flex; justify-content: center; padding: 8px 0 14px; }
+
+/* ---------- repack details ---------- */
+.repack-info { display: flex; gap: 14px; align-items: stretch; margin: 0 20px 12px; padding: 10px; border-radius: var(--r-md); background: var(--fill-1); border: 1px solid var(--line); }
+.cover { width: 62px; min-height: 80px; border-radius: 8px; overflow: hidden; flex-shrink: 0; display: grid; place-items: center; background: var(--fill-2); color: var(--text-3); }
+.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.facts { flex: 1; min-width: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 16px; align-content: center; }
+.fact { min-width: 0; }
+.fact dt { font-size: 11px; color: var(--text-3); font-weight: 550; }
+.fact dd { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- downloads grouped by game ---------- */
+.dl-list { gap: 8px; }
+.game { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--fill-1); overflow: hidden; animation: rise 0.3s var(--ease); flex-shrink: 0; }
+.game-head { display: flex; align-items: center; gap: 10px; padding: 9px 10px 9px 8px; cursor: pointer; user-select: none; }
+.game-head:hover { background: var(--fill-1); }
+.game .chev { color: var(--text-3); transition: transform 0.25s var(--ease); display: grid; }
+.game .chev svg { width: 16px; height: 16px; }
+.game:not(.collapsed) .chev { transform: rotate(90deg); }
+.game-icon { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0; background: var(--grad-soft); color: #b4c0ff; border: 1px solid rgba(139, 92, 246, 0.2); }
+.game-icon svg { width: 15px; height: 15px; }
+.game[data-state="done"] .game-icon { background: var(--ok-bg); color: var(--ok); border-color: transparent; }
+.game[data-state="error"] .game-icon { background: var(--err-bg); color: var(--err); border-color: transparent; }
+.game[data-state="paused"] .game-icon { background: var(--fill-2); color: var(--text-2); border-color: var(--line); }
+.game-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.game-top { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.game-name { font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.game-meta { margin-left: auto; flex-shrink: 0; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.game .game-main .bar { height: 5px; }
+.game[data-state="done"] .game-main .bar > i { background: var(--ok); }
+.game[data-state="paused"] .game-main .bar > i { background: var(--text-3); }
+.game[data-state="active"] .game-main .bar > i::after { opacity: 1; animation: shimmer 1.6s ease-in-out infinite; }
+.game-pct { font: 600 12px var(--mono); color: var(--text-2); min-width: 38px; text-align: right; }
+.game-actions { display: flex; gap: 0; opacity: 0.8; }
+.game-head:hover .game-actions { opacity: 1; }
+.game-body { padding: 0 4px 4px; border-top: 1px solid var(--line); }
+.game.collapsed .game-body { display: none; }
+
+/* ---------- short windows (1366 x 768 laptops, scaled-up screens) ---------- */
+/* Keep the Download button in view: the repack details shrink to one row of sizes, then go. */
+@media (max-height: 820px) {
+  .repack-info { padding: 6px 10px; gap: 12px; margin-bottom: 10px; }
+  .cover { width: 34px; min-height: 0; height: 46px; border-radius: 6px; }
+  .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .fact:nth-child(n + 5) { display: none; }
+}
+@media (max-height: 620px) {
+  .repack-info { display: none; }
+  .container { padding-top: 12px; padding-bottom: 12px; gap: 10px; }
+  .card-head { padding-top: 10px; padding-bottom: 8px; }
+}
+/* The Downloads tab on short windows: slimmer bars and totals leave the list more room. */
+@media (max-height: 720px) {
+  .schedule-bar { padding: 5px 8px 5px 10px; margin-bottom: 8px; gap: 10px; }
+  .schedule-bar-icon { width: 26px; height: 26px; border-radius: 8px; }
+  .schedule-bar-icon svg { width: 14px; height: 14px; }
+  .schedule-bar-text { flex-direction: row; align-items: baseline; gap: 10px; }
+  .schedule-bar-text strong { flex-shrink: 0; font-size: 13px; }
+  .schedule-bar .btn.sm { height: 28px; }
+  .stats { gap: 6px; padding-bottom: 8px; }
+  .stat { padding: 4px 8px; gap: 8px; }
+  .stat-icon { width: 24px; height: 24px; border-radius: 7px; }
+  .stat-icon svg { width: 13px; height: 13px; }
 }

@@ -9,7 +9,15 @@ function $<T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = 
 }
 
 type Mode = 'download' | 'links';
-type View = 'files' | 'downloads';
+type View = 'results' | 'files' | 'downloads';
+
+/** The search results being shown, if any. */
+interface Results {
+  query: string;
+  items: SearchResult[];
+  page: number; // the last page loaded
+  hasMore: boolean;
+}
 
 const state: {
   mode: Mode;
@@ -20,6 +28,9 @@ const state: {
   sizes: Record<string, number | null>; // pageUrl -> bytes read from the hoster page (null: unknown)
   sizeRef: Record<string, string>; // pageUrl -> the pageUrl whose size it is counted at
   disk: DiskSpace | null; // free space where downloads are saved
+  results: Results | null;
+  cover: string | null; // the repack's cover as a data: URL, once loaded
+  avgSpeed: number; // bytes/s, averaged over time (survives restarts): for time left while nothing runs
   collapsed: Set<string>; // groups
   tasks: Task[];
   resolveJob: string[] | null; // pageUrls of the running "get direct links" job
@@ -34,15 +45,20 @@ const state: {
   sizes: {},
   sizeRef: {},
   disk: null,
+  results: null,
+  cover: null,
+  avgSpeed: Number(localStorage.getItem('avgSpeed')) || 0,
   collapsed: new Set(),
   tasks: [],
   resolveJob: null,
   view: 'files',
-  schedule: { enabled: false, open: true, override: false, start: '00:00', end: '07:00', days: [], nextChange: null },
+  schedule: { enabled: false, open: true, override: false, start: '00:00', end: '07:00', days: [], nextChange: null, dailyLimit: 0, usedToday: 0, limitReached: false, limitOverride: false },
 };
 
 // ---------- icons (stroke icons, 24px grid) ----------
 const ICONS: Record<string, string> = {
+  up: '<polyline points="18 15 12 9 6 15"/>',
+  down: '<polyline points="6 9 12 15 18 9"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   // app mark: bolt dropping into a download tray (same artwork as the app icon)
   logo: '<polygon points="12.65,1.5 6.15,9.3 12,9.3 11.35,14.5 17.85,6.7 12,6.7" fill="currentColor" stroke-width="0.6"/><path d="M3.5 14.5v3.5a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3.5" stroke-width="2.3"/>',
@@ -206,22 +222,47 @@ interface SizeSum {
   bytes: number;
   unknown: number; // files whose size could not be read
   pending: number; // files still being looked up
+  slack: number; // how far the total can be off, from the hoster's rounding
 }
 
-/** A file's estimated size in bytes, if known. */
-function estimateOf(f: RepackFile): number | undefined {
+/** The size the hoster page shows for a file (rounded), if known. */
+function hosterSize(f: RepackFile): number | undefined {
   const ref = state.sizeRef[f.pageUrl];
   const v = ref ? state.sizes[ref] : null;
   return typeof v === 'number' ? v : undefined;
 }
 
+/** A queued file's size: exact once it (or a part of the same size in its set) has started. */
+function queueSize(f: RepackFile): number {
+  const t = state.tasks.find((x) => x.pageUrl === f.pageUrl);
+  return t ? t.total || t.expected || 0 : 0;
+}
+
+/** A file's estimated size in bytes, if known. */
+function estimateOf(f: RepackFile): number | undefined {
+  return queueSize(f) || hosterSize(f);
+}
+
+/** How far a size the hoster rounded to one decimal ("2.0GB") can be off: half a step of its unit. */
+function roundingSlack(n: number): number {
+  const unit = n >= 1024 ** 3 ? 1024 ** 3 : n >= 1024 ** 2 ? 1024 ** 2 : 1024;
+  return unit * 0.05;
+}
+
 function sizeOf(files: RepackFile[]): SizeSum {
-  const sum: SizeSum = { bytes: 0, unknown: 0, pending: 0 };
+  const sum: SizeSum = { bytes: 0, unknown: 0, pending: 0, slack: 0 };
   for (const f of files) {
+    const exact = queueSize(f);
+    if (exact) {
+      sum.bytes += exact;
+      continue;
+    }
     const ref = state.sizeRef[f.pageUrl];
     const v = ref ? state.sizes[ref] : null;
-    if (typeof v === 'number') sum.bytes += v;
-    else if (v === null) sum.unknown++;
+    if (typeof v === 'number') {
+      sum.bytes += v;
+      sum.slack += roundingSlack(v);
+    } else if (v === null) sum.unknown++;
     else sum.pending++;
   }
   return sum;
@@ -274,43 +315,70 @@ api.onSizeProgress((p) => {
 });
 
 // ---------- free disk space ----------
+/** The game's folder name, as the queue names it (pasted links have none). */
+function pageTitle(): string {
+  return state.page?.sourceUrl ? state.page.title : '';
+}
+
 async function refreshDisk(): Promise<void> {
   try {
-    state.disk = await api.diskSpace(state.settings?.downloadDir || '');
+    state.disk = await api.diskSpace({ title: pageTitle(), names: (state.page?.files || []).map((f) => f.name) });
   } catch {
     state.disk = null;
   }
   renderSpace();
 }
 
-/** What the selection still has to download: files already in the queue are counted there. */
+/**
+ * What the selection still has to download. Files in the queue are counted there, and what is
+ * already saved (a finished file, or a .part left from before) is taken off.
+ */
 function spaceNeeded(): SizeSum {
   const queued = new Set(state.tasks.map((t) => t.pageUrl));
-  return sizeOf(selectedFiles().filter((f) => !queued.has(f.pageUrl)));
+  const sum = sizeOf(selectedFiles().filter((f) => !queued.has(f.pageUrl)));
+  for (const f of selectedFiles()) {
+    const saved = state.disk?.onDisk[f.name] || 0;
+    if (saved && !queued.has(f.pageUrl)) sum.bytes -= Math.min(saved, estimateOf(f) ?? saved);
+  }
+  sum.bytes = Math.max(0, sum.bytes);
+  return sum;
 }
 
-/** The shortfall in bytes (0 when it fits or the sizes are not known). */
-function spaceShort(): number {
+/**
+ * Whether the selection fits: 'short' when it surely doesn't, 'tight' when it may not (the
+ * hoster's rounding could tip it), with the shortfall in bytes.
+ */
+function spaceCheck(): { level: 'ok' | 'tight' | 'short'; short: number } {
   const d = state.disk;
-  if (!d || d.free === null) return 0;
-  return Math.max(0, spaceNeeded().bytes - (d.free - d.queued));
+  if (!d || d.free === null || state.mode !== 'download') return { level: 'ok', short: 0 };
+  const need = spaceNeeded();
+  const room = d.free - d.queued;
+  if (need.bytes - need.slack > room) return { level: 'short', short: need.bytes - room };
+  if (need.bytes + need.slack > room) return { level: 'tight', short: Math.max(0, need.bytes - room) };
+  return { level: 'ok', short: 0 };
 }
 
 function renderSpace(): void {
   const d = state.disk;
-  const short = state.mode === 'download' ? spaceShort() : 0;
+  const { level, short } = spaceCheck();
   const free = $('#folderFree');
   setText(free, d && d.free !== null ? ` · ${bytes(d.free)} free` : '');
-  free.classList.toggle('low', short > 0);
-  $('#spaceWarn').hidden = !short;
-  if (!short || !d || d.free === null) return;
+  free.classList.toggle('low', level !== 'ok');
+  const warn = $('#spaceWarn');
+  warn.hidden = level === 'ok';
+  warn.classList.toggle('err', level === 'short');
+  warn.classList.toggle('warn', level === 'tight');
+  if (level === 'ok' || !d || d.free === null) return;
   const need = spaceNeeded();
   const atLeast = need.unknown || need.pending ? 'at least ' : '';
   const queue = d.queued ? `, and the downloads already in the queue still need ${bytes(d.queued)} of it` : '';
   setText(
     $('#spaceWarnText'),
-    `Not enough free space. The selected files need ${atLeast}~${bytes(need.bytes)}, but this drive has ${bytes(d.free)} free${queue}. ` +
-      `Free up ${bytes(short)} or choose another folder.`
+    level === 'short'
+      ? `Not enough free space. The selected files need ${atLeast}~${bytes(need.bytes)}, but this drive has ${bytes(d.free)} free${queue}. ` +
+          `Free up ${bytes(short)} or choose another folder.`
+      : `Space is tight. The selected files need ~${bytes(need.bytes)} (the hoster rounds sizes, so it could be up to ${bytes(need.slack)} more), ` +
+          `and this drive has ${bytes(d.free)} free${queue}.`
   );
 }
 
@@ -318,6 +386,45 @@ function renderSpace(): void {
 setInterval(() => {
   if (state.page && state.view === 'files' && !document.hidden) void refreshDisk();
 }, 15000);
+
+// ---------- confirm dialog ----------
+interface ConfirmOptions {
+  title: string;
+  text: string;
+  ok: string; // label of the button that goes ahead
+  check?: string; // an extra choice, as a check box
+  icon?: string;
+}
+
+let confirmDone: ((r: { ok: boolean; checked: boolean }) => void) | null = null;
+
+/** A styled yes/no question. Resolves when it is answered or dismissed. */
+function confirmDialog(o: ConfirmOptions): Promise<{ ok: boolean; checked: boolean }> {
+  confirmDone?.({ ok: false, checked: false });
+  setText($('#confirmTitle'), o.title);
+  setText($('#confirmText'), o.text);
+  setText($('#confirmOk'), o.ok);
+  $('.confirm-icon').innerHTML = icon(o.icon || 'trash');
+  $('#confirmCheckRow').hidden = !o.check;
+  setText($('#confirmCheckText'), o.check || '');
+  $<HTMLInputElement>('#confirmCheck').checked = false;
+  $('#confirmModal').hidden = false;
+  $<HTMLButtonElement>('#confirmCancel').focus();
+  return new Promise((resolve) => (confirmDone = resolve));
+}
+
+function answerConfirm(ok: boolean): void {
+  if ($('#confirmModal').hidden) return;
+  $('#confirmModal').hidden = true;
+  const done = confirmDone;
+  confirmDone = null;
+  done?.({ ok, checked: ok && $<HTMLInputElement>('#confirmCheck').checked });
+}
+$('#confirmOk').addEventListener('click', () => answerConfirm(true));
+$('#confirmCancel').addEventListener('click', () => answerConfirm(false));
+$('#confirmModal').addEventListener('mousedown', (e) => {
+  if (e.target === e.currentTarget) answerConfirm(false);
+});
 
 // ---------- mode ----------
 function setMode(mode: Mode): void {
@@ -353,10 +460,21 @@ const ACTIVE: TaskStatus[] = ['downloading', 'resolving'];
 // so parts that haven't started yet are counted at the average size of the known ones.
 // A part's size is exact once its download starts. Before that it counts at the size its hoster
 // page shows, or failing that at the average of the parts whose size is known.
-function overallProgress(tasks: Task[]) {
+function sizer(tasks: Task[]): { sizeOf: (t: Task) => number; avg: number } {
   const known = tasks.map((t) => t.total || t.expected || 0).filter((n) => n > 0);
   const avg = known.length ? known.reduce((a, n) => a + n, 0) / known.length : 0;
-  const sizeOf = (t: Task) => t.total || t.expected || Math.max(avg, t.received || 0);
+  return { sizeOf: (t: Task) => t.total || t.expected || Math.max(avg, t.received || 0), avg };
+}
+
+const isLiveTask = (t: Task) => t.status === 'queued' || ACTIVE.includes(t.status);
+
+/** Bytes still to come from the parts that will run (not paused or failed ones). */
+function liveLeft(tasks: Task[], sizeOf: (t: Task) => number): number {
+  return tasks.reduce((a, t) => a + (isLiveTask(t) ? Math.max(0, sizeOf(t) - (t.received || 0)) : 0), 0);
+}
+
+function overallProgress(tasks: Task[]) {
+  const { sizeOf, avg } = sizer(tasks);
   const done = tasks.filter((t) => t.status === 'done').length;
   const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
   const tot = tasks.reduce((a, t) => a + sizeOf(t), 0);
@@ -370,13 +488,14 @@ function overallProgress(tasks: Task[]) {
 function renderTabs(): void {
   const tasks = state.tasks;
   // The Downloads tab only matters in download mode, or once something is in the queue.
-  const showTabs = state.mode === 'download' || tasks.length > 0;
-  if (!showTabs) state.view = 'files';
+  const showTabs = state.mode === 'download' || tasks.length > 0 || !!state.results;
+  if (!showTabs || (state.view === 'results' && !state.results)) state.view = 'files';
   const view = state.view;
 
   $('#viewTabs').hidden = !showTabs;
+  $('#tabResults').hidden = !state.results;
   // Give the lists the room once there's something to show.
-  $('#hero').classList.toggle('compact', !!state.page || tasks.length > 0);
+  $('#hero').classList.toggle('compact', !!state.page || tasks.length > 0 || !!state.results);
   document.querySelectorAll<HTMLElement>('#viewTabs .tab').forEach((b) => {
     const on = b.dataset.view === view;
     b.classList.toggle('active', on);
@@ -385,8 +504,10 @@ function renderTabs(): void {
   $('#filesCard').hidden = view !== 'files' || !state.page;
   $('#filesEmpty').hidden = view !== 'files' || !!state.page || !showTabs;
   $('#downloadsCard').hidden = view !== 'downloads';
+  $('#resultsCard').hidden = view !== 'results' || !state.results;
 
   setText($('#tabFilesBadge'), state.page ? String(state.page.files.length) : '');
+  setText($('#tabResultsBadge'), state.results ? String(state.results.items.length) + (state.results.hasMore ? '+' : '') : '');
 
   const badge = $('#tabDlBadge');
   let text = '';
@@ -405,6 +526,7 @@ function renderTabs(): void {
 }
 
 function setView(view: View): void {
+  if (view === 'results' && !state.results) view = 'files';
   if (state.view === view) return renderTabs();
   state.view = view;
   renderTabs();
@@ -421,6 +543,17 @@ function autosize(): void {
 }
 $<HTMLTextAreaElement>('#source').addEventListener('input', autosize);
 
+/** A URL or pasted links; anything else is a game name to search for. */
+function looksLikeLinks(input: string): boolean {
+  return /https?:\/\/|fuckingfast\.co\//i.test(input);
+}
+
+function updateFetchLabel(): void {
+  const v = $<HTMLTextAreaElement>('#source').value.trim();
+  setText($('#fetchBtn .label'), v && !looksLikeLinks(v) ? 'Search' : 'Find files');
+}
+$<HTMLTextAreaElement>('#source').addEventListener('input', updateFetchLabel);
+
 async function fetchPage(): Promise<void> {
   const input = $<HTMLTextAreaElement>('#source').value.trim();
   $('#fetchError').hidden = true;
@@ -428,12 +561,17 @@ async function fetchPage(): Promise<void> {
     $<HTMLTextAreaElement>('#source').focus();
     return;
   }
+  if (!looksLikeLinks(input)) return runSearch(input);
+  $('#clipOffer').hidden = true;
   const btn = $('#fetchBtn');
   btn.classList.add('loading');
   setText($('.label', btn), 'Searching…');
   try {
     const page = await api.scrape(input);
     state.page = page;
+    state.cover = null;
+    renderInfo();
+    if (state.results) renderResults(); // marks the page that is open
     state.linkStates = {};
     state.selected = new Set(page.files.filter((f) => !f.optional).map((f) => f.pageUrl));
     state.collapsed = new Set(groups().filter(([g]) => g !== 'main').map(([g]) => g));
@@ -449,7 +587,180 @@ async function fetchPage(): Promise<void> {
     $('#fetchError').hidden = false;
   } finally {
     btn.classList.remove('loading');
-    setText($('.label', btn), 'Find files');
+    updateFetchLabel();
+  }
+}
+
+// ---------- search the repack site ----------
+async function runSearch(query: string, more = false): Promise<void> {
+  const btn = more ? $('#moreResults') : $('#fetchBtn');
+  btn.classList.add('loading');
+  if (!more) setText($('.label', btn), 'Searching…');
+  const page = more && state.results ? state.results.page + 1 : 1;
+  try {
+    const r = await api.search(query, page);
+    if (more && state.results) {
+      const seen = new Set(state.results.items.map((i) => i.url));
+      state.results.items.push(...r.results.filter((i) => !seen.has(i.url)));
+      state.results.page = page;
+      state.results.hasMore = r.hasMore;
+    } else {
+      state.results = { query, items: r.results, page, hasMore: r.hasMore };
+    }
+    renderResults();
+    if (!more) {
+      $('#resultsScroll').scrollTop = 0;
+      setView('results');
+    }
+  } catch (err) {
+    $('#fetchErrorText').textContent = cleanErr(err);
+    $('#fetchError').hidden = false;
+  } finally {
+    btn.classList.remove('loading');
+    if (!more) updateFetchLabel();
+  }
+}
+
+function renderResults(): void {
+  const r = state.results;
+  if (!r) return;
+  setText($('#resultsTitle'), r.items.length || r.hasMore ? `Results for “${r.query}”` : `Nothing found for “${r.query}”`);
+  const open = state.page?.sourceUrl || '';
+  $('#results').innerHTML = r.items.length
+    ? r.items
+        .map((it) => {
+          const meta = [
+            it.date ? new Date(it.date).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '',
+            it.repackSize ? `Repack ${it.repackSize}` : '',
+            it.originalSize ? `Original ${it.originalSize}` : '',
+          ].filter(Boolean);
+          const img = it.cover ? coverReady.get(it.cover) : null;
+          return `<button class="result ${it.url === open ? 'current' : ''}" data-url="${esc(it.url)}">
+            <span class="result-cover" ${it.cover ? `data-cover="${esc(it.cover)}"` : ''}>${img ? `<img src="${img}" alt="" />` : icon('package')}</span>
+            <span class="result-main">
+              <span class="result-title">${esc(it.title)}</span>
+              <span class="result-meta">${meta.map(esc).join('<span class="dot"></span>')}</span>
+            </span>
+            ${it.url === open ? '<span class="pill ok">Open</span>' : ''}
+            <span class="chev">${icon('chevron')}</span>
+          </button>`;
+        })
+        .join('')
+    : r.hasMore
+      ? `<div class="empty"><span class="empty-art">${icon('search')}</span><strong>Only news posts so far</strong><span>The first results are site news, not repacks. Load more results below.</span></div>`
+      : `<div class="empty"><span class="empty-art">${icon('search')}</span><strong>No repacks found</strong><span>Try a shorter name, or only the first word or two.</span></div>`;
+  $('#moreResults').hidden = !r.hasMore;
+  renderTabs();
+  for (const it of r.items) if (it.cover && !coverReady.has(it.cover)) void showCover(it.cover);
+}
+
+// Covers come from the web; the window may only show local or data: images, so the main process
+// fetches them. Each is fetched once and reused (the Files tab shows the same one).
+const coverJobs = new Map<string, Promise<string | null>>(); // image URL -> data: URL
+const coverReady = new Map<string, string | null>();
+
+function coverImage(url: string): Promise<string | null> {
+  let job = coverJobs.get(url);
+  if (!job) {
+    job = api.loadImage(url).catch(() => null);
+    coverJobs.set(url, job);
+    void job.then((data) => coverReady.set(url, data));
+  }
+  return job;
+}
+
+/** Puts a cover into the result rows that wait for it, without redrawing the list. */
+async function showCover(url: string): Promise<void> {
+  const data = await coverImage(url);
+  if (!data) return;
+  document.querySelectorAll<HTMLElement>('.result-cover[data-cover]').forEach((el) => {
+    if (el.dataset.cover !== url || el.querySelector('img')) return;
+    const img = document.createElement('img');
+    img.src = data;
+    img.alt = '';
+    el.replaceChildren(img);
+  });
+}
+
+$('#results').addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-url]');
+  if (!b?.dataset.url) return;
+  $<HTMLTextAreaElement>('#source').value = b.dataset.url;
+  autosize();
+  void fetchPage();
+});
+$('#moreResults').addEventListener('click', () => state.results && void runSearch(state.results.query, true));
+$('#closeResults').addEventListener('click', () => {
+  state.results = null;
+  setView('files');
+});
+
+// ---------- links in the clipboard ----------
+// A game page on the repack site (not its home, category, tag or search pages), or hoster links.
+const CLIP_PAGE = /https?:\/\/(?:www\.)?fitgirl-repacks\.site\/(?!(?:page|category|tag|feed|wp-[a-z-]+|author)\/)[a-z0-9][a-z0-9-]*\/?(?=[\s#?]|$)/i;
+const CLIP_FF = /https?:\/\/(?:www\.)?fuckingfast\.co\/(?!dl\/)[A-Za-z0-9]+/g;
+let lastClip = sessionStorage.getItem('lastClip') || '';
+let clipOffer = '';
+
+/** Offers what was copied since the last look, once. Only runs when the window gets focus. */
+async function checkClipboard(): Promise<void> {
+  if (!state.settings?.watchClipboard || document.hidden) return;
+  let text = '';
+  try {
+    text = (await api.readClipboard()).trim();
+  } catch {
+    return;
+  }
+  if (!text || text === lastClip) return;
+  lastClip = text;
+  sessionStorage.setItem('lastClip', text);
+  const page = CLIP_PAGE.exec(text)?.[0];
+  const links = text.match(CLIP_FF) || [];
+  const offer = page || (links.length ? text : '');
+  if (!offer || offer === state.page?.sourceUrl || offer === $<HTMLTextAreaElement>('#source').value.trim()) return;
+  clipOffer = offer;
+  setText($('#clipText'), page || plural(links.length, 'fuckingfast.co link'));
+  $('#clipOffer').hidden = false;
+}
+window.addEventListener('focus', () => void checkClipboard());
+$('#clipLoad').addEventListener('click', () => {
+  $('#clipOffer').hidden = true;
+  $<HTMLTextAreaElement>('#source').value = clipOffer;
+  autosize();
+  updateFetchLabel();
+  void fetchPage();
+});
+$('#clipDismiss').addEventListener('click', () => ($('#clipOffer').hidden = true));
+
+// ---------- repack details ----------
+function renderInfo(): void {
+  const page = state.page;
+  const info = page?.info;
+  const box = $('#repackInfo');
+  box.hidden = !info;
+  if (!page || !info) return;
+  const facts: [string, string | null][] = [
+    ['Repack size', info.repackSize],
+    ['Original size', info.originalSize],
+    ['Size after install', info.installSize],
+    ['Install time', info.installTime],
+    ['Genres', info.genres],
+    ['Languages', info.languages],
+    ['Companies', info.companies],
+  ];
+  const cover = info.cover ? `<div class="cover">${state.cover ? `<img src="${state.cover}" alt="" />` : icon('package')}</div>` : '';
+  box.innerHTML =
+    cover +
+    `<dl class="facts">${facts
+      .filter(([, v]) => v)
+      .map(([k, v]) => `<div class="fact"><dt>${esc(k)}</dt><dd title="${esc(v)}">${esc(v)}</dd></div>`)
+      .join('')}</dl>`;
+  if (info.cover && !state.cover) {
+    void coverImage(info.cover).then((data) => {
+      if (!data || state.page !== page) return;
+      state.cover = data;
+      renderInfo();
+    });
   }
 }
 
@@ -581,9 +892,17 @@ $('#changeFolder').addEventListener('click', async () => {
 $<HTMLButtonElement>('#startDownload').addEventListener('click', async () => {
   const files = selectedFiles().map((f) => ({ ...f, size: estimateOf(f) }));
   if (!files.length || !state.page) return;
-  const short = spaceShort();
-  if (short && !confirm(`There is not enough free space for these files (${bytes(short)} short).\n\nDownload anyway?`)) return;
-  const { added, dir } = await api.addDownloads({ title: state.page.sourceUrl ? state.page.title : '', files });
+  const space = spaceCheck();
+  if (space.level === 'short') {
+    const go = await confirmDialog({
+      title: 'Not enough free space',
+      text: `These files need about ${bytes(space.short)} more than this drive has free. Downloads will fail once the drive is full.`,
+      ok: 'Download anyway',
+      icon: 'drive',
+    });
+    if (!go.ok) return;
+  }
+  const { added, dir } = await api.addDownloads({ title: pageTitle(), files });
   void refreshDisk();
   const later = scheduleHeld() ? ` They start at ${fmtTime(state.schedule.start)}.` : '';
   toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}.${later}` : 'Those files are already in the queue.', added ? 'ok' : 'info', later ? 8000 : 5000);
@@ -668,15 +987,22 @@ function buildRow(t: Task): Row {
   return el;
 }
 
+/** Why queued parts wait: the schedule's window is closed, or the daily limit is used up. */
+function heldBy(): 'schedule' | 'limit' | null {
+  if (state.schedule.limitReached) return 'limit';
+  return scheduleHeld() ? 'schedule' : null;
+}
+
 function updateRow(el: Row, t: Task): void {
   const r = el._;
-  const held = t.status === 'queued' && scheduleHeld();
-  const key = held ? 'scheduled' : t.status;
+  const hold = t.status === 'queued' ? heldBy() : null;
+  const held = !!hold;
+  const key = hold || t.status;
   if (el._status !== key) {
     el._status = key;
     el.dataset.status = t.status;
-    r.icon.innerHTML = icon(held ? 'moon' : STATUS_ICON[t.status]);
-    const [label, cls] = held ? ['Scheduled', 'sched'] : STATUS[t.status];
+    r.icon.innerHTML = icon(hold === 'limit' ? 'gauge' : held ? 'moon' : STATUS_ICON[t.status]);
+    const [label, cls] = hold === 'limit' ? ['Daily limit', 'sched'] : held ? ['Scheduled', 'sched'] : STATUS[t.status];
     r.pill.className = `pill ${cls}`;
     r.pill.textContent = label;
     r.actions.innerHTML = actionsFor(t);
@@ -694,6 +1020,8 @@ function updateRow(el: Row, t: Task): void {
   if (t.status === 'downloading') {
     speed = `${bytes(t.speed)}/s`;
     left = t.total && t.speed ? `${eta((t.total - t.received) / t.speed)} left` : '';
+  } else if (hold === 'limit') {
+    left = 'tomorrow';
   } else if (held) {
     left = `at ${fmtTime(state.schedule.start)}`;
   } else if (t.status === 'queued' && t.error) {
@@ -706,15 +1034,242 @@ function updateRow(el: Row, t: Task): void {
   setText(r.err, t.error && t.status !== 'done' ? t.error : '');
 }
 
+// ---------- time left ----------
+// Finishing times follow the schedule's hours and the daily limit, so "8 h" becomes
+// "done Thu 5:12 AM" when the queue has to wait for a few download windows on the way.
+
+/** Midnight of the day k days after the day of `ts` (local time). */
+function dayStart(ts: number, k = 0): number {
+  const d = new Date(ts);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + k).getTime();
+}
+
+function atMinute(d0: number, min: number): number {
+  const d = new Date(d0);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, min).getTime();
+}
+
+/** When downloads may run on the calendar day starting at d0, as [from, to) times. */
+function openOn(d0: number): [number, number][] {
+  const sc = state.schedule;
+  const d1 = dayStart(d0, 1);
+  if (!sc.enabled) return [[d0, d1]];
+  const a = toMinutes(sc.start);
+  const b = toMinutes(sc.end);
+  const wd = new Date(d0).getDay();
+  const on = sc.days.includes(wd);
+  if (a === b) return on ? [[d0, d1]] : [];
+  if (a < b) return on ? [[atMinute(d0, a), atMinute(d0, b)]] : [];
+  // A window past midnight belongs to the day it starts on.
+  const spans: [number, number][] = [];
+  if (sc.days.includes((wd + 6) % 7)) spans.push([d0, atMinute(d0, b)]);
+  if (on) spans.push([atMinute(d0, a), d1]);
+  return spans;
+}
+
+/** When `left` bytes are done at `speed` bytes/s, and how many times the queue waits on the way. */
+function finishAt(left: number, speed: number, now = Date.now()): { at: number; waits: number } | null {
+  if (left <= 0) return { at: now, waits: 0 };
+  if (!(speed > 0)) return null;
+  const sc = state.schedule;
+  const perDay = sc.dailyLimit || Infinity;
+  let t = now;
+  let waits = 0;
+  for (let k = 0; k < 400; k++) {
+    let budget = k === 0 ? (sc.limitOverride ? Infinity : Math.max(0, perDay - sc.usedToday)) : perDay;
+    const spans = openOn(dayStart(now, k));
+    if (k === 0 && sc.enabled && sc.override && !sc.open && sc.nextChange) spans.unshift([now, sc.nextChange]); // "Download now"
+    for (const [a, b] of spans) {
+      const from = Math.max(a, t);
+      if (from >= b || budget <= 0) continue;
+      if (from - t > 60000) waits++;
+      const can = Math.min(((b - from) / 1000) * speed, budget);
+      if (can >= left) return { at: from + (left / speed) * 1000, waits };
+      left -= can;
+      budget -= can;
+      t = from + (can / speed) * 1000;
+    }
+  }
+  return null;
+}
+
+/** "today 5:12 AM", "tomorrow 5:12 AM", "Thu 5:12 AM", or a date further out. */
+function fmtFinish(ts: number): string {
+  const d = new Date(ts);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const days = Math.round((dayStart(ts) - dayStart(Date.now())) / 86400000);
+  if (days <= 0) return `today ${time}`;
+  if (days === 1) return `tomorrow ${time}`;
+  if (days < 7) return `${d.toLocaleDateString([], { weekday: 'short' })} ${time}`;
+  return d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+}
+
+/** Time left when the queue runs straight through, otherwise when it should be done. */
+function leftText(left: number, speed: number): string {
+  const f = finishAt(left, speed);
+  if (!f) return '';
+  if (!f.waits) return eta((f.at - Date.now()) / 1000);
+  return `done ${fmtFinish(f.at)}`;
+}
+
+/** The speed to plan with: the current one, or the long-run average while nothing runs. */
+function planningSpeed(current: number): number {
+  const limit = (state.settings?.speedLimit || 0) * 1024 * 1024;
+  const s = current > 0 ? current : state.avgSpeed;
+  return limit && s ? Math.min(s, limit) : s;
+}
+
+let avgSavedAt = 0;
+function noteSpeed(speed: number): void {
+  if (!(speed > 0)) return;
+  state.avgSpeed = state.avgSpeed ? state.avgSpeed * 0.98 + speed * 0.02 : speed;
+  if (Date.now() - avgSavedAt > 30000) {
+    avgSavedAt = Date.now();
+    localStorage.setItem('avgSpeed', String(Math.round(state.avgSpeed)));
+  }
+}
+
+function planNote(speed: number): string {
+  const sc = state.schedule;
+  const parts = [`At about ${bytes(speed)}/s`];
+  if (sc.enabled) parts.push(`downloading ${fmtTime(sc.start)} – ${fmtTime(sc.end)}, ${daysText(sc.days)}`);
+  if (sc.dailyLimit) parts.push(`at most ${bytes(sc.dailyLimit)} a day`);
+  return parts.join(', ') + '.';
+}
+
+// ---------- downloads, grouped by game ----------
+interface Game {
+  key: string; // the tasks' title ('' for pasted links)
+  tasks: Task[];
+}
+
+/** Games in queue order (the order their parts are in). */
+function gamesOf(tasks: Task[]): Game[] {
+  const map = new Map<string, Task[]>();
+  for (const t of tasks) {
+    const list = map.get(t.title) ?? [];
+    list.push(t);
+    map.set(t.title, list);
+  }
+  return [...map].map(([key, list]) => ({ key, tasks: list }));
+}
+
+const gameName = (key: string) => key || 'Pasted links';
+
+interface GameParts {
+  name: HTMLElement;
+  meta: HTMLElement;
+  bar: HTMLElement;
+  pct: HTMLElement;
+  actions: HTMLElement;
+  body: HTMLElement;
+}
+interface GameEl extends HTMLDivElement {
+  _: GameParts;
+  _key: string;
+  _actions: string; // the buttons last drawn
+}
+
+const gameCache = new Map<string, GameEl>(); // game key -> element
+const gameOpen = new Map<string, boolean>(); // the user's choice to open or close a game
+
+function buildGame(key: string): GameEl {
+  const el = document.createElement('div') as GameEl;
+  el.className = 'game';
+  el.innerHTML = `
+    <div class="game-head" data-game-toggle>
+      <span class="chev">${icon('chevron')}</span>
+      <span class="game-icon">${icon('package')}</span>
+      <div class="game-main">
+        <div class="game-top"><span class="game-name"></span><span class="game-meta"></span></div>
+        <div class="bar"><i></i></div>
+      </div>
+      <span class="game-pct"></span>
+      <div class="game-actions"></div>
+    </div>
+    <div class="game-body"></div>`;
+  el._ = {
+    name: $('.game-name', el),
+    meta: $('.game-meta', el),
+    bar: $('.bar > i', el),
+    pct: $('.game-pct', el),
+    actions: $('.game-actions', el),
+    body: $('.game-body', el),
+  };
+  el._key = key;
+  el._actions = '';
+  el._.name.textContent = gameName(key);
+  el._.name.title = gameName(key);
+  return el;
+}
+
+function gameButtons(g: Game, index: number, count: number): string {
+  const b: [act: string, ic: string, label: string, cls?: string][] = [];
+  const unfinished = g.tasks.some((t) => t.status !== 'done');
+  if (count > 1 && unfinished) {
+    if (index > 0) b.push(['top', 'zap', 'Download this game first']);
+    b.push(['up', 'up', 'Move up', index === 0 ? 'off' : '']);
+    b.push(['down', 'down', 'Move down', index === count - 1 ? 'off' : '']);
+  }
+  if (g.tasks.some(isLiveTask)) b.push(['pause', 'pause', 'Pause this game']);
+  else if (g.tasks.some((t) => t.status === 'paused' || t.status === 'error')) b.push(['resume', 'play', 'Resume this game']);
+  b.push(['folder', 'folder', 'Open folder']);
+  b.push(['remove', 'trash', 'Remove this game from the list', 'danger']);
+  return b
+    .map(([act, ic, label, cls]) => `<button class="icon-btn ${cls || ''}" data-game-act="${act}" title="${label}" aria-label="${label}" ${cls === 'off' ? 'disabled' : ''}>${icon(ic)}</button>`)
+    .join('');
+}
+
+function updateGame(el: GameEl, g: Game, index: number, count: number, finish: string): void {
+  const r = el._;
+  const p = overallProgress(g.tasks);
+  const n = g.tasks.length;
+  const failed = g.tasks.filter((t) => t.status === 'error').length;
+  const running = g.tasks.some((t) => ACTIVE.includes(t.status));
+  const live = g.tasks.some(isLiveTask);
+  const hold = live && !running ? heldBy() : null;
+  const st = p.done === n ? 'done' : running ? 'active' : failed && !live ? 'error' : live ? 'queued' : 'paused';
+  el.dataset.state = st;
+
+  const approx = p.estimated ? '~' : '';
+  const meta = [`${p.done} / ${plural(n, 'part')}`, p.sizeKnown ? `${bytes(p.got)} of ${approx}${bytes(p.tot)}` : ''];
+  if (st === 'done') meta.push('finished');
+  else if (hold === 'limit') meta.push('waits for tomorrow (daily limit)');
+  else if (hold === 'schedule') meta.push(`starts ${fmtTime(state.schedule.start)}`);
+  else if (live && finish) meta.push(finish);
+  else if (!live) meta.push(failed ? `${failed} failed` : 'paused');
+  if (failed && live) meta.push(`${failed} failed`);
+  setText(r.meta, meta.filter(Boolean).join(' · '));
+  r.bar.style.width = p.pct.toFixed(2) + '%';
+  setText(r.pct, `${Math.floor(p.pct)}%`);
+
+  const buttons = gameButtons(g, index, count);
+  if (el._actions !== buttons) {
+    el._actions = buttons;
+    r.actions.innerHTML = buttons;
+  }
+}
+
+/** Open unless the user closed it; by default only the game being downloaded (or the only one) is open. */
+function isGameOpen(g: Game, games: Game[]): boolean {
+  const choice = gameOpen.get(g.key);
+  if (choice !== undefined) return choice;
+  if (games.length === 1) return true;
+  const current = games.find((x) => x.tasks.some((t) => t.status !== 'done'));
+  return current === g;
+}
+
 function renderDownloads(): void {
   const tasks = state.tasks;
   const list = $('#downloads');
   renderTabs();
   renderScheduleBar();
+  renderLimitBar();
   $('#dlStats').hidden = !tasks.length;
 
   if (!tasks.length) {
     rowCache.clear();
+    gameCache.clear();
     list.innerHTML = `<div class="empty">
       <span class="empty-art">${icon('inbox')}</span>
       <strong>No downloads yet</strong>
@@ -728,22 +1283,32 @@ function renderDownloads(): void {
   // stats
   const active = tasks.filter((t) => t.status === 'downloading');
   const speed = active.reduce((a, t) => a + (t.speed || 0), 0);
-  const { done, got, tot, remaining, estimated, guessed, sizeKnown, pct: overall } = overallProgress(tasks);
+  noteSpeed(speed);
+  const plan = planningSpeed(speed);
+  const { done, got, tot, estimated, guessed, sizeKnown, pct: overall } = overallProgress(tasks);
+  const { sizeOf } = sizer(tasks);
   const approx = estimated ? '~' : '';
+  const limit = state.settings?.speedLimit || 0;
+  setText($('#statSpeedLabel'), limit ? `Speed · max ${limit} MB/s` : 'Speed');
   setText($('#statSpeed'), `${bytes(speed)}/s`);
   setText($('#statSize'), sizeKnown ? `${bytes(got)} / ${approx}${bytes(tot)}` : bytes(got));
-  setText($('#statEta'), done === tasks.length ? 'Done' : speed && remaining && sizeKnown ? `${approx}${eta(remaining / speed)}` : '–');
+  const left = liveLeft(tasks, sizeOf);
+  const leftAll = done === tasks.length ? 'Done' : !left ? (tasks.some((t) => t.status === 'paused') ? 'Paused' : '–') : leftText(left, plan) || '–';
+  setText($('#statEtaLabel'), leftAll.startsWith('done ') ? 'Finishes' : 'Time left');
+  setText($('#statEta'), leftAll.replace(/^done /, ''));
   const why = !estimated
     ? ''
     : guessed
       ? 'Estimated: parts that have not started yet count at the size their hoster page shows, or at the average part size.'
-      : 'Estimated: parts that have not started yet count at the size their hoster page shows (rounded).';
-  if ($('#statSize').title !== why) $('#statSize').title = $('#statEta').title = why;
+      : 'Estimated: parts that have not started yet count at the size their hoster page shows.';
+  if ($('#statSize').title !== why) $('#statSize').title = why;
+  const etaWhy = plan && left ? planNote(plan) + (speed ? '' : ' (your average speed: nothing is downloading right now)') : '';
+  if ($('#statEta').title !== etaWhy) $('#statEta').title = etaWhy;
   setText($('#statDone'), `${done} / ${tasks.length}`);
   $('#overallBar').style.width = overall.toFixed(2) + '%';
   setText($('#overallPct'), `${Math.floor(overall)}%`);
 
-  // rows: keyed updates so buttons and hover states survive live refreshes
+  // keyed updates so buttons and hover states survive live refreshes
   const ids = new Set(tasks.map((t) => t.id));
   for (const [id, el] of rowCache) {
     if (!ids.has(id)) {
@@ -751,28 +1316,140 @@ function renderDownloads(): void {
       rowCache.delete(id);
     }
   }
-  // Finished parts drop to the bottom so the ones still in progress stay in view.
-  const ordered = [...tasks.filter((t) => t.status !== 'done'), ...tasks.filter((t) => t.status === 'done')];
-  ordered.forEach((t, i) => {
-    let el = rowCache.get(t.id);
-    if (!el) {
-      el = buildRow(t);
-      rowCache.set(t.id, el);
+  const games = gamesOf(tasks);
+  const keys = new Set(games.map((g) => g.key));
+  for (const [key, el] of gameCache) {
+    if (!keys.has(key)) {
+      el.remove();
+      gameCache.delete(key);
     }
-    updateRow(el, t);
-    if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+  }
+
+  // Games download in queue order, so each one finishes after the ones above it.
+  let ahead = 0;
+  games.forEach((g, gi) => {
+    let el = gameCache.get(g.key);
+    if (!el) {
+      el = buildGame(g.key);
+      gameCache.set(g.key, el);
+    }
+    ahead += liveLeft(g.tasks, sizeOf);
+    updateGame(el, g, gi, games.length, g.tasks.some(isLiveTask) ? leftText(ahead, plan) : '');
+    if (list.children[gi] !== el) list.insertBefore(el, list.children[gi] || null);
+
+    const open = isGameOpen(g, games);
+    el.classList.toggle('collapsed', !open);
+    if (!open) return; // rows of a closed game are drawn when it opens
+    // Finished parts drop to the bottom so the ones still in progress stay in view.
+    const ordered = [...g.tasks.filter((t) => t.status !== 'done'), ...g.tasks.filter((t) => t.status === 'done')];
+    const body = el._.body;
+    ordered.forEach((t, i) => {
+      let row = rowCache.get(t.id);
+      if (!row) {
+        row = buildRow(t);
+        rowCache.set(t.id, row);
+      }
+      updateRow(row, t);
+      if (body.children[i] !== row) body.insertBefore(row, body.children[i] || null);
+    });
   });
 }
 
-$('#downloads').addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+function renderLimitBar(): void {
+  const sc = state.schedule;
+  const bar = $('#limitBar');
+  bar.hidden = !sc.dailyLimit || !state.tasks.length;
+  if (bar.hidden) return;
+  const used = `${bytes(sc.usedToday)} of ${bytes(sc.dailyLimit)} used today`;
+  let head: string;
+  let sub: string;
+  if (sc.limitReached) {
+    head = 'Daily data limit reached';
+    sub = `${used}. Downloads continue after midnight.`;
+  } else if (sc.limitOverride && sc.usedToday >= sc.dailyLimit) {
+    head = 'Downloading past your daily limit';
+    sub = `${used}. You chose Download anyway; the limit counts again tomorrow.`;
+  } else {
+    head = 'Daily data limit';
+    sub = `${used} · ${bytes(Math.max(0, sc.dailyLimit - sc.usedToday))} left today`;
+  }
+  setText($('#limitHead'), head);
+  setText($('#limitSub'), sub);
+  bar.classList.toggle('open', !sc.limitReached);
+  bar.classList.toggle('override', sc.limitOverride && sc.usedToday >= sc.dailyLimit);
+  const now = $<HTMLButtonElement>('#limitNow');
+  now.hidden = !sc.limitReached && !sc.limitOverride;
+  const label = sc.limitReached ? 'Download anyway' : 'Stop for today';
+  if ($('.label', now).textContent !== label) {
+    $('.label', now).textContent = label;
+    $('i[data-icon]', now).innerHTML = icon(sc.limitReached ? 'play' : 'pause');
+    now.title = sc.limitReached ? 'Ignore the daily limit for the rest of today' : 'Respect the daily limit again today';
+  }
+}
+
+$('#limitNow').addEventListener('click', async () => {
+  applySchedule(await api.setLimitOverride(!state.schedule.limitOverride));
+});
+$('#limitEdit').addEventListener('click', () => openSettings('downloads'));
+
+$('#downloads').addEventListener('click', async (e) => {
+  const target = e.target as HTMLElement;
+  const gameEl = target.closest<GameEl>('.game');
+  const gb = target.closest<HTMLElement>('[data-game-act]');
+  if (gb && gameEl) {
+    const key = gameEl._key;
+    const act = gb.dataset.gameAct as GameAction | 'folder';
+    const parts = state.tasks.filter((t) => t.title === key);
+    if (act === 'folder') {
+      const first = parts[0];
+      if (first) void api.openPath(first.savePath.replace(/[\\/][^\\/]*$/, ''));
+      return;
+    }
+    if (act === 'remove') {
+      const unfinished = parts.some((t) => t.status !== 'done');
+      const r = await confirmDialog({
+        title: `Remove ${gameName(key)}?`,
+        text: `Its ${plural(parts.length, 'part')} leave the download list. Finished files stay in the folder.`,
+        check: unfinished ? 'Also delete the unfinished (.part) files' : undefined,
+        ok: 'Remove',
+      });
+      if (r.ok) void api.gameAction(key, r.checked ? 'delete' : 'remove');
+      return;
+    }
+    if (act === 'top') gameOpen.set(key, true);
+    void api.gameAction(key, act);
+    return;
+  }
+  if (gameEl && target.closest('[data-game-toggle]')) {
+    const g = gamesOf(state.tasks).find((x) => x.key === gameEl._key);
+    if (!g) return;
+    gameOpen.set(g.key, !isGameOpen(g, gamesOf(state.tasks)));
+    renderDownloads();
+    return;
+  }
+  const b = target.closest<HTMLElement>('[data-act]');
   if (!b) return;
   const t = state.tasks.find((x) => x.id === b.dataset.id);
   if (!t) return;
   const act = b.dataset.act as TaskAction | 'show';
   if (act === 'show') return void api.showItem(t.savePath);
-  if (act === 'cancel' && !confirm(`Cancel "${t.name}" and delete the partial file?`)) return;
+  if (act === 'cancel') {
+    const r = await confirmDialog({ title: `Cancel ${t.name}?`, text: 'The download stops and its partial file is deleted.', ok: 'Cancel download' });
+    if (!r.ok) return;
+  }
   void api.downloadAction(t.id, act);
+});
+$('#removeAll').addEventListener('click', async () => {
+  const n = state.tasks.length;
+  if (!n) return;
+  const unfinished = state.tasks.some((t) => t.status !== 'done');
+  const r = await confirmDialog({
+    title: 'Remove all downloads?',
+    text: `All ${plural(n, 'download')} leave the list. Finished files stay in their folders.${unfinished ? ' Unfinished parts continue from where they stopped if you add them again, unless you delete them.' : ''}`,
+    check: unfinished ? 'Also delete the unfinished (.part) files' : undefined,
+    ok: 'Remove all',
+  });
+  if (r.ok) void api.bulk(r.checked ? 'deleteAll' : 'removeAll');
 });
 $('#resumeAll').addEventListener('click', () => api.bulk('resumeAll'));
 $('#pauseAll').addEventListener('click', () => api.bulk('pauseAll'));
@@ -1028,6 +1705,9 @@ function applySchedule(sc: ScheduleState): void {
     if (prev.open && !sc.open && !sc.override) toast(`Download window ended. Downloads continue at ${fmtTime(sc.start)}.`, 'info', 10000);
     if (!prev.open && sc.open) toast(`Download window started. Downloading until ${fmtTime(sc.end)}.`, 'ok', 8000);
   }
+  if (!prev.limitReached && sc.limitReached && unfinished && !savingSettings) {
+    toast(`Today's data limit (${bytes(sc.dailyLimit)}) is used up. Downloads continue after midnight.`, 'info', 10000);
+  }
   // Labels like "Scheduled" depend on this, so redraw every row.
   rowCache.forEach((el) => (el._status = null));
   renderDownloads();
@@ -1045,7 +1725,7 @@ setInterval(renderScheduleBar, 30000); // keep the "in 3 h 12 min" countdowns fr
 type Pane = 'general' | 'downloads' | 'schedule' | 'about';
 const PANES: Record<Pane, [title: string, desc: string]> = {
   general: ['General', 'How the app starts and where files go'],
-  downloads: ['Downloads', 'Speed, parallel downloads and power'],
+  downloads: ['Downloads', 'Parallel downloads, speed and data limits, and power'],
   schedule: ['Schedule', 'Download only at the times you choose'],
   about: ['About', 'Version, updates and help'],
 };
@@ -1168,6 +1848,9 @@ function openSettings(pane: Pane = 'general'): void {
   $<HTMLInputElement>('#setResConc').value = String(s.resolveConcurrency);
   $<HTMLInputElement>('#setAwake').checked = !!s.preventSleep;
   $<HTMLInputElement>('#setCloseToTray').checked = !!s.closeToTray;
+  $<HTMLInputElement>('#setClipboard').checked = !!s.watchClipboard;
+  $<HTMLInputElement>('#setSpeed').value = String(s.speedLimit || 0);
+  $<HTMLInputElement>('#setDaily').value = String(s.dailyLimit || 0);
   $<HTMLInputElement>('#setSchedule').checked = !!s.scheduleEnabled;
   $<HTMLInputElement>('#setStart').value = s.scheduleStart;
   $<HTMLInputElement>('#setEnd').value = s.scheduleEnd;
@@ -1195,8 +1878,8 @@ $('#settingsModal').addEventListener('mousedown', (e) => {
 document.querySelectorAll<HTMLElement>('[data-step]').forEach((b) =>
   b.addEventListener('click', () => {
     const input = $<HTMLInputElement>(`#${b.dataset.target}`);
-    const v = (parseInt(input.value, 10) || 0) + Number(b.dataset.step);
-    input.value = String(Math.min(Number(input.max), Math.max(Number(input.min), v)));
+    const v = (parseFloat(input.value) || 0) + Number(b.dataset.step);
+    input.value = String(Math.round(Math.min(Number(input.max), Math.max(Number(input.min), v)) * 10) / 10);
   })
 );
 $('#setDirBtn').addEventListener('click', async (e) => {
@@ -1221,6 +1904,9 @@ $('#saveSettings').addEventListener('click', async () => {
       resolveConcurrency: $<HTMLInputElement>('#setResConc').value,
       preventSleep: $<HTMLInputElement>('#setAwake').checked,
       closeToTray: $<HTMLInputElement>('#setCloseToTray').checked,
+      watchClipboard: $<HTMLInputElement>('#setClipboard').checked,
+      speedLimit: $<HTMLInputElement>('#setSpeed').value,
+      dailyLimit: $<HTMLInputElement>('#setDaily').value,
       scheduleEnabled: scheduleOn,
       scheduleStart: $<HTMLInputElement>('#setStart').value,
       scheduleEnd: $<HTMLInputElement>('#setEnd').value,
@@ -1230,6 +1916,7 @@ $('#saveSettings').addEventListener('click', async () => {
     renderFiles();
     renderSettingsBadges();
     applySchedule(await api.getSchedule());
+    void refreshDisk(); // the download folder may have changed
   } finally {
     savingSettings = false;
   }
@@ -1243,6 +1930,7 @@ $('#saveSettings').addEventListener('click', async () => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !$('#confirmModal').hidden) return answerConfirm(false);
   if (e.key === 'Escape' && !$('#settingsModal').hidden) closeSettings();
   if (e.key === 'Escape' && !$('#linksModal').hidden) closeLinksModal();
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
@@ -1332,4 +2020,5 @@ api.onUpdateState(renderUpdate);
   if (state.tasks.some((t) => t.status === 'paused')) {
     toast('Unfinished downloads from last time are paused. Press "Resume all" to continue.', 'info', 8000);
   }
+  void checkClipboard();
 })();

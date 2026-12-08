@@ -39,7 +39,7 @@
         </div>
         <div class="search" id="searchBox">
           <span class="search-icon"><i data-icon="link"></i></span>
-          <textarea id="source" rows="1" spellcheck="false" placeholder="https://fitgirl-repacks.site/game-name/" aria-label="Repack page URL or links"></textarea>
+          <textarea id="source" rows="1" spellcheck="false" placeholder="Paste a repack page or links, or type a game name" aria-label="Repack page URL, links or a game name"></textarea>
           <button id="fetchBtn" class="btn primary lg">
             <span class="spinner" aria-hidden="true"></span>
             <i data-icon="search"></i>
@@ -49,9 +49,17 @@
         <div class="hints">
           <span><kbd>Enter</kbd> to search</span>
           <span class="dot"></span>
+          <span>Type a game name to search the repack site</span>
+          <span class="dot"></span>
           <span><kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</span>
           <span class="dot"></span>
           <span>One link per line</span>
+        </div>
+        <div id="clipOffer" class="clip-offer" hidden>
+          <span class="clip-icon"><i data-icon="copy"></i></span>
+          <div class="clip-text"><strong>Link in your clipboard</strong><span id="clipText"></span></div>
+          <button id="clipLoad" class="btn primary sm"><i data-icon="search"></i>Load</button>
+          <button id="clipDismiss" class="icon-btn" title="Dismiss" aria-label="Dismiss"><i data-icon="x"></i></button>
         </div>
         <div id="fetchError" class="alert err" role="alert" hidden>
           <i data-icon="alert"></i><span id="fetchErrorText"></span>
@@ -60,6 +68,9 @@
 
       <!-- view tabs -->
       <nav id="viewTabs" class="tabs" role="tablist" aria-label="View" hidden>
+        <button id="tabResults" class="tab" role="tab" data-view="results" aria-controls="resultsCard" hidden>
+          <i data-icon="search"></i>Search<span id="tabResultsBadge" class="tab-badge"></span>
+        </button>
         <button id="tabFiles" class="tab" role="tab" data-view="files" aria-controls="filesCard">
           <i data-icon="package"></i>Files<span id="tabFilesBadge" class="tab-badge"></span>
         </button>
@@ -68,12 +79,27 @@
         </button>
       </nav>
 
+      <!-- search results -->
+      <section id="resultsCard" class="card" role="tabpanel" hidden>
+        <div class="card-head">
+          <div class="title-block">
+            <span class="eyebrow"><i data-icon="search"></i>Search</span>
+            <h2 id="resultsTitle"></h2>
+          </div>
+          <button id="closeResults" class="btn ghost sm" title="Close the search results"><i data-icon="x"></i>Close</button>
+        </div>
+        <div id="resultsScroll" class="list-scroll">
+          <div id="results" class="results"></div>
+          <div class="results-more"><button id="moreResults" class="btn secondary sm" hidden><span class="spinner" aria-hidden="true"></span><span class="label">More results</span></button></div>
+        </div>
+      </section>
+
       <!-- files: nothing searched yet -->
       <section id="filesEmpty" class="card" role="tabpanel" hidden>
         <div class="empty">
           <span class="empty-art"><i data-icon="search"></i></span>
           <strong>No repack loaded</strong>
-          <span>Paste a repack page or fuckingfast.co links above and press Find files.</span>
+          <span>Paste a repack page or fuckingfast.co links above, or type a game name to search.</span>
         </div>
       </section>
 
@@ -90,6 +116,7 @@
             <button id="selectAll">Select all</button>
           </div>
         </div>
+        <div id="repackInfo" class="repack-info" hidden></div>
 
         <!-- only this part scrolls; the header and the action bar stay put -->
         <div id="filesScroll" class="list-scroll">
@@ -149,6 +176,7 @@
             <button id="resumeAll" class="btn ghost sm" title="Resume all"><i data-icon="play"></i>Resume all</button>
             <button id="pauseAll" class="btn ghost sm" title="Pause all"><i data-icon="pause"></i>Pause all</button>
             <button id="clearDone" class="btn ghost sm" title="Remove finished items from the list"><i data-icon="check"></i>Clear finished</button>
+            <button id="removeAll" class="btn ghost sm danger-hover" title="Remove every download from the list"><i data-icon="trash"></i>Remove all</button>
             <button id="openFolder" class="btn ghost sm" title="Open download folder"><i data-icon="folder"></i>Open folder</button>
           </div>
         </div>
@@ -165,10 +193,22 @@
           </div>
         </div>
 
+        <div id="limitBar" class="schedule-bar limit-bar" hidden>
+          <span class="schedule-bar-icon"><i data-icon="gauge"></i></span>
+          <div class="schedule-bar-text">
+            <strong id="limitHead"></strong>
+            <span id="limitSub"></span>
+          </div>
+          <div class="row gap-8">
+            <button id="limitNow" class="btn secondary sm"><i data-icon="play"></i><span class="label">Download anyway</span></button>
+            <button id="limitEdit" class="btn ghost sm"><i data-icon="gear"></i>Edit</button>
+          </div>
+        </div>
+
         <div id="dlStats" class="stats" hidden>
           <div class="stat">
             <span class="stat-icon speed"><i data-icon="gauge"></i></span>
-            <div><span class="stat-label">Speed</span><span id="statSpeed" class="stat-value">0 B/s</span></div>
+            <div><span id="statSpeedLabel" class="stat-label">Speed</span><span id="statSpeed" class="stat-value">0 B/s</span></div>
           </div>
           <div class="stat">
             <span class="stat-icon size"><i data-icon="drive"></i></span>
@@ -176,7 +216,7 @@
           </div>
           <div class="stat">
             <span class="stat-icon eta"><i data-icon="clock"></i></span>
-            <div><span class="stat-label">Time left</span><span id="statEta" class="stat-value">–</span></div>
+            <div><span id="statEtaLabel" class="stat-label">Time left</span><span id="statEta" class="stat-value">–</span></div>
           </div>
           <div class="stat">
             <span class="stat-icon done"><i data-icon="checkCircle"></i></span>
@@ -243,6 +283,24 @@
     </div>
   </div>
 
+  <!-- confirm -->
+  <div id="confirmModal" class="modal" hidden>
+    <div class="dialog narrow" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+      <div class="dialog-head">
+        <span class="confirm-icon"><i data-icon="trash"></i></span>
+        <div>
+          <h2 id="confirmTitle"></h2>
+          <p id="confirmText" class="muted"></p>
+        </div>
+      </div>
+      <label id="confirmCheckRow" class="check-row"><input type="checkbox" id="confirmCheck" /><span id="confirmCheckText"></span></label>
+      <div class="dialog-foot">
+        <button id="confirmCancel" class="btn secondary">Cancel</button>
+        <button id="confirmOk" class="btn danger"></button>
+      </div>
+    </div>
+  </div>
+
   <!-- settings -->
   <div id="settingsModal" class="modal" hidden>
     <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
@@ -281,6 +339,13 @@
                   <option value="links">Just get the links</option>
                 </select>
               </div>
+            </div>
+
+            <div class="settings">
+              <label class="setting clickable">
+                <div class="setting-text"><span class="setting-title">Offer links from the clipboard</span><span class="setting-desc">When you switch to the app with a repack link copied, offer to load it</span></div>
+                <input type="checkbox" id="setClipboard" class="switch" />
+              </label>
             </div>
 
             <h4 class="settings-group">Saving files</h4>
@@ -324,6 +389,26 @@
                   <button data-step="-1" data-target="setResConc" aria-label="Less">−</button>
                   <input id="setResConc" type="number" min="1" max="4" />
                   <button data-step="1" data-target="setResConc" aria-label="More">+</button>
+                </div>
+              </div>
+            </div>
+
+            <h4 class="settings-group">Data</h4>
+            <div class="settings">
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Speed limit</span><span class="setting-desc">MB/s for all downloads together. 0 means no limit.</span></div>
+                <div class="stepper">
+                  <button data-step="-1" data-target="setSpeed" aria-label="Less">−</button>
+                  <input id="setSpeed" type="number" min="0" max="10000" step="0.5" />
+                  <button data-step="1" data-target="setSpeed" aria-label="More">+</button>
+                </div>
+              </div>
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Daily data limit</span><span class="setting-desc">GB a day, from midnight. Then downloads wait for the next day. 0 means no limit.</span></div>
+                <div class="stepper">
+                  <button data-step="-5" data-target="setDaily" aria-label="Less">−</button>
+                  <input id="setDaily" type="number" min="0" max="100000" step="1" />
+                  <button data-step="5" data-target="setDaily" aria-label="More">+</button>
                 </div>
               </div>
             </div>

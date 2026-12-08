@@ -36,6 +36,9 @@ const DEFAULT_SETTINGS: Settings = {
   scheduleStart: '00:00',
   scheduleEnd: '07:00',
   scheduleDays: [0, 1, 2, 3, 4, 5, 6], // 0 = Sunday
+  speedLimit: 0, // MB/s, 0 = no limit
+  dailyLimit: 0, // GB a day, 0 = no limit
+  watchClipboard: true,
 };
 
 // The download queue asks for settings every second, so keep them in memory.
@@ -52,9 +55,12 @@ export function getSettings(): Settings {
 
 export function saveSettings(patch: SettingsPatch): Settings {
   const merged = { ...getSettings(), ...patch };
-  const next: Settings = { ...merged, concurrency: 0, resolveConcurrency: 0 };
+  const next: Settings = { ...merged, concurrency: 0, resolveConcurrency: 0, speedLimit: 0, dailyLimit: 0 };
   next.concurrency = clampInt(merged.concurrency, 1, 8, 3);
   next.resolveConcurrency = clampInt(merged.resolveConcurrency, 1, 4, 2);
+  next.speedLimit = clampNum(merged.speedLimit, 0, 10000, 0);
+  next.dailyLimit = clampNum(merged.dailyLimit, 0, 100000, 0);
+  next.watchClipboard = !!next.watchClipboard;
   next.subfolderPerGame = !!next.subfolderPerGame;
   next.preventSleep = !!next.preventSleep;
   next.closeToTray = !!next.closeToTray;
@@ -72,6 +78,12 @@ function cleanTime(v: unknown, dflt: string): string {
   const m = /^(\d{1,2}):(\d{2})/.exec(String(v || ''));
   if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return dflt;
   return `${m[1].padStart(2, '0')}:${m[2]}`;
+}
+
+function clampNum(v: unknown, min: number, max: number, dflt: number): number {
+  const n = parseFloat(String(v).replace(',', '.'));
+  if (!isFinite(n)) return dflt;
+  return Math.round(Math.min(max, Math.max(min, n)) * 10) / 10;
 }
 
 function clampInt(v: unknown, min: number, max: number, dflt: number): number {
