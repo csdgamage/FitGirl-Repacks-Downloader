@@ -1,21 +1,21 @@
 // Tiny JSON persistence in the OS user-data folder.
-const fs = require('fs');
-const path = require('path');
-const { app } = require('electron');
+import fs from 'node:fs';
+import path from 'node:path';
+import { app } from 'electron';
 
-function file(name) {
+function file(name: string): string {
   return path.join(app.getPath('userData'), name);
 }
 
-function read(name, fallback) {
+export function read<T>(name: string, fallback: T): T {
   try {
-    return JSON.parse(fs.readFileSync(file(name), 'utf8'));
+    return JSON.parse(fs.readFileSync(file(name), 'utf8')) as T;
   } catch {
     return fallback;
   }
 }
 
-function write(name, data) {
+export function write(name: string, data: unknown): void {
   const target = file(name);
   const tmp = target + '.tmp';
   fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -23,7 +23,7 @@ function write(name, data) {
   fs.renameSync(tmp, target); // atomic replace so a crash never leaves half a file
 }
 
-const DEFAULT_SETTINGS = {
+const DEFAULT_SETTINGS: Settings = {
   mode: 'ask', // 'ask' | 'download' | 'links'
   downloadDir: '',
   concurrency: 3,
@@ -39,21 +39,22 @@ const DEFAULT_SETTINGS = {
 };
 
 // The download queue asks for settings every second, so keep them in memory.
-let cache = null;
+let cache: Settings | null = null;
 
-function getSettings() {
+export function getSettings(): Settings {
   if (!cache) {
-    cache = { ...DEFAULT_SETTINGS, ...read('settings.json', {}) };
+    cache = { ...DEFAULT_SETTINGS, ...read<Partial<Settings>>('settings.json', {}) };
     if (!cache.downloadDir) cache.downloadDir = path.join(app.getPath('downloads'), 'FR Downloader');
   }
   const days = Array.isArray(cache.scheduleDays) ? cache.scheduleDays : DEFAULT_SETTINGS.scheduleDays;
   return { ...cache, scheduleDays: [...days] };
 }
 
-function saveSettings(patch) {
-  const next = { ...getSettings(), ...patch };
-  next.concurrency = clampInt(next.concurrency, 1, 8, 3);
-  next.resolveConcurrency = clampInt(next.resolveConcurrency, 1, 4, 2);
+export function saveSettings(patch: SettingsPatch): Settings {
+  const merged = { ...getSettings(), ...patch };
+  const next: Settings = { ...merged, concurrency: 0, resolveConcurrency: 0 };
+  next.concurrency = clampInt(merged.concurrency, 1, 8, 3);
+  next.resolveConcurrency = clampInt(merged.resolveConcurrency, 1, 4, 2);
   next.subfolderPerGame = !!next.subfolderPerGame;
   next.preventSleep = !!next.preventSleep;
   next.closeToTray = !!next.closeToTray;
@@ -61,22 +62,20 @@ function saveSettings(patch) {
   next.scheduleStart = cleanTime(next.scheduleStart, DEFAULT_SETTINGS.scheduleStart);
   next.scheduleEnd = cleanTime(next.scheduleEnd, DEFAULT_SETTINGS.scheduleEnd);
   const days = Array.isArray(next.scheduleDays) ? next.scheduleDays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
-  next.scheduleDays = days.length ? [...new Set(days)].sort() : [...DEFAULT_SETTINGS.scheduleDays];
+  next.scheduleDays = days.length ? [...new Set(days)].sort((a, b) => a - b) : [...DEFAULT_SETTINGS.scheduleDays];
   write('settings.json', next);
   cache = next;
   return getSettings();
 }
 
-function cleanTime(v, dflt) {
+function cleanTime(v: unknown, dflt: string): string {
   const m = /^(\d{1,2}):(\d{2})/.exec(String(v || ''));
   if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return dflt;
   return `${m[1].padStart(2, '0')}:${m[2]}`;
 }
 
-function clampInt(v, min, max, dflt) {
-  const n = parseInt(v, 10);
+function clampInt(v: unknown, min: number, max: number, dflt: number): number {
+  const n = parseInt(String(v), 10);
   if (Number.isNaN(n)) return dflt;
   return Math.min(max, Math.max(min, n));
 }
-
-module.exports = { read, write, getSettings, saveSettings };

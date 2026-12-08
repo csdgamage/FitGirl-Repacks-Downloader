@@ -1,0 +1,22 @@
+// Main process and preload script (Node + Electron). The interface has its own config in
+// src/renderer/tsconfig.json, because it runs in the browser with the DOM instead of Node.
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "rootDir": "src",
+    "outDir": "out",
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["src/main/**/*.ts", "src/preload.ts", "src/shared/**/*.d.ts"]
+}

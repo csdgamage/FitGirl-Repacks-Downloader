@@ -1,38 +1,55 @@
 // Download queue with pause / resume (HTTP Range), retry, and persistence across restarts.
 
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const { EventEmitter } = require('events');
-const { Readable, Transform } = require('stream');
-const { pipeline } = require('stream/promises');
-const store = require('./store');
-const schedule = require('./schedule');
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import type { Session } from 'electron';
+import * as store from './store';
+import * as schedule from './schedule';
+import type { Resolver } from './resolver';
 
-const ACTIVE = new Set(['resolving', 'downloading']);
+const ACTIVE = new Set<TaskStatus>(['resolving', 'downloading']);
 const MAX_ATTEMPTS = 5;
 
+/** Why a running task was stopped: the user paused it, removed it, or the schedule's window closed. */
+type StopReason = 'pause' | 'remove' | 'schedule';
+
+/** A task plus the bits that only matter while the app runs (never saved or sent to the window). */
+interface LiveTask extends Task {
+  _ac?: AbortController | null; // aborts the running lookup or download
+  _stop?: StopReason | null;
+  _last?: number; // bytes received at the previous speed sample
+}
+
+interface ManagerEvents {
+  update: [];
+  schedule: [ScheduleState];
+}
+
 class LinkExpiredError extends Error {}
+
 class Semaphore {
-  constructor(n) {
-    this.n = n;
-    this.waiters = [];
-  }
-  async acquire() {
+  private waiters: (() => void)[] = [];
+  constructor(private n: number) {}
+  async acquire(): Promise<void> {
     if (this.n > 0) {
       this.n--;
       return;
     }
-    await new Promise((r) => this.waiters.push(r));
+    await new Promise<void>((r) => this.waiters.push(r));
   }
-  release() {
+  release(): void {
     const next = this.waiters.shift();
     if (next) next();
     else this.n++;
   }
 }
 
-function sanitize(name) {
+export function sanitize(name: string): string {
   const clean = String(name)
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
     .replace(/[. ]+$/, '')
@@ -40,23 +57,36 @@ function sanitize(name) {
   return clean.slice(0, 180) || 'download';
 }
 
-class DownloadManager extends EventEmitter {
-  constructor({ ses, resolver, getSettings }) {
+/** Drops the runtime-only fields. */
+function plain({ _ac, _stop, _last, ...t }: LiveTask): Task {
+  return t;
+}
+
+export class DownloadManager extends EventEmitter<ManagerEvents> {
+  tasks: LiveTask[] = [];
+  private override = false; // "Download now": ignore the schedule until the next window opens
+  private windowOpen: boolean;
+  private readonly ses: Session;
+  private readonly resolver: Resolver;
+  private readonly getSettings: () => Settings;
+  private readonly resolveGate: Semaphore;
+  private readonly ticker: NodeJS.Timeout;
+  private saveTimer: NodeJS.Timeout | null = null;
+
+  constructor({ ses, resolver, getSettings }: { ses: Session; resolver: Resolver; getSettings: () => Settings }) {
     super();
     this.ses = ses;
     this.resolver = resolver;
     this.getSettings = getSettings;
     this.resolveGate = new Semaphore(getSettings().resolveConcurrency);
-    this.tasks = [];
-    this.override = false; // "Download now": ignore the schedule until the next window opens
     this.windowOpen = schedule.isOpen(getSettings());
     this.load();
     this.ticker = setInterval(() => this.tick(), 1000);
   }
 
   // ---------- persistence ----------
-  load() {
-    const saved = store.read('tasks.json', []);
+  private load(): void {
+    const saved = store.read<Task[]>('tasks.json', []);
     this.tasks = saved.map((t) => ({
       ...t,
       status: ACTIVE.has(t.status) || t.status === 'queued' ? 'paused' : t.status,
@@ -67,21 +97,26 @@ class DownloadManager extends EventEmitter {
     }
   }
 
-  save() {
-    const plain = this.tasks.map(({ _ac, _stop, _last, retryAt, ...t }) => t);
-    store.write('tasks.json', plain);
+  private save(): void {
+    store.write(
+      'tasks.json',
+      this.tasks.map((t) => {
+        const { retryAt, ...rest } = plain(t);
+        return rest;
+      })
+    );
   }
 
-  scheduleSave() {
-    if (this._saveTimer) return;
-    this._saveTimer = setTimeout(() => {
-      this._saveTimer = null;
+  private scheduleSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
       this.save();
     }, 1500);
   }
 
   // ---------- schedule ----------
-  scheduleState() {
+  scheduleState(): ScheduleState {
     const s = this.getSettings();
     return {
       enabled: !!s.scheduleEnabled,
@@ -94,11 +129,11 @@ class DownloadManager extends EventEmitter {
     };
   }
 
-  canRun() {
+  canRun(): boolean {
     return this.override || this.windowOpen;
   }
 
-  setOverride(on) {
+  setOverride(on: boolean): ScheduleState {
     this.override = !!on && this.getSettings().scheduleEnabled;
     this.emit('schedule', this.scheduleState());
     this.checkSchedule();
@@ -106,8 +141,8 @@ class DownloadManager extends EventEmitter {
     return this.scheduleState();
   }
 
-  // Called every second and after the settings change.
-  checkSchedule(force = false) {
+  /** Called every second and after the settings change. */
+  checkSchedule(force = false): void {
     const s = this.getSettings();
     const open = schedule.isOpen(s);
     if (!s.scheduleEnabled) this.override = false;
@@ -134,11 +169,11 @@ class DownloadManager extends EventEmitter {
   }
 
   // ---------- public API ----------
-  snapshot() {
-    return this.tasks.map(({ _ac, _stop, _last, ...t }) => t);
+  snapshot(): Task[] {
+    return this.tasks.map(plain);
   }
 
-  add({ title, files }) {
+  add({ title, files }: AddDownloadsRequest): AddDownloadsResult {
     const s = this.getSettings();
     const dir = s.subfolderPerGame && title ? path.join(s.downloadDir, sanitize(title)) : s.downloadDir;
     let added = 0;
@@ -149,7 +184,7 @@ class DownloadManager extends EventEmitter {
         if (existing.status === 'error' || existing.status === 'paused') this.resume(existing.id);
         continue;
       }
-      const task = {
+      const task: LiveTask = {
         id: crypto.randomUUID(),
         name: f.name,
         group: f.group,
@@ -179,14 +214,14 @@ class DownloadManager extends EventEmitter {
     return { added, dir };
   }
 
-  action(id, action) {
+  action(id: string, action: TaskAction): void {
     if (action === 'pause') return this.pause(id);
     if (action === 'resume' || action === 'retry') return this.resume(id);
     if (action === 'cancel') return this.cancel(id, true);
     if (action === 'remove') return this.cancel(id, false);
   }
 
-  bulk(action) {
+  bulk(action: BulkAction): void {
     if (action === 'pauseAll') this.tasks.forEach((t) => this.pause(t.id));
     if (action === 'resumeAll') this.tasks.forEach((t) => this.resume(t.id));
     if (action === 'clearDone') {
@@ -195,7 +230,7 @@ class DownloadManager extends EventEmitter {
     }
   }
 
-  pause(id) {
+  pause(id: string): void {
     const t = this.find(id);
     if (!t || t.status === 'done' || t.status === 'error') return;
     if (ACTIVE.has(t.status)) this.stop(t, 'pause');
@@ -204,7 +239,7 @@ class DownloadManager extends EventEmitter {
     this.changed();
   }
 
-  resume(id) {
+  resume(id: string): void {
     const t = this.find(id);
     if (!t || !(t.status === 'paused' || t.status === 'error')) return;
     t.status = 'queued';
@@ -215,8 +250,8 @@ class DownloadManager extends EventEmitter {
     this.pump();
   }
 
-  // deleteFiles=true: cancel and delete partial data. false: just drop from the list.
-  cancel(id, deleteFiles) {
+  /** deleteFiles=true: cancel and delete partial data. false: just drop from the list. */
+  cancel(id: string, deleteFiles: boolean): void {
     const t = this.find(id);
     if (!t) return;
     if (ACTIVE.has(t.status)) this.stop(t, 'remove');
@@ -226,28 +261,28 @@ class DownloadManager extends EventEmitter {
     this.pump();
   }
 
-  async shutdown() {
+  async shutdown(): Promise<void> {
     for (const t of this.tasks) if (ACTIVE.has(t.status)) this.stop(t, 'pause');
     clearInterval(this.ticker);
     this.save();
   }
 
   // ---------- internals ----------
-  find(id) {
+  private find(id: string): LiveTask | undefined {
     return this.tasks.find((t) => t.id === id);
   }
 
-  stop(t, reason) {
+  private stop(t: LiveTask, reason: StopReason): void {
     t._stop = reason;
     if (t._ac) t._ac.abort();
   }
 
-  changed() {
+  private changed(): void {
     this.emit('update');
     this.scheduleSave();
   }
 
-  tick() {
+  private tick(): void {
     let any = false;
     for (const t of this.tasks) {
       if (t.status === 'downloading') {
@@ -263,7 +298,7 @@ class DownloadManager extends EventEmitter {
     if (any) this.emit('update');
   }
 
-  pump() {
+  pump(): void {
     if (!this.canRun()) return;
     const limit = this.getSettings().concurrency;
     let active = this.tasks.filter((t) => ACTIVE.has(t.status)).length;
@@ -273,11 +308,11 @@ class DownloadManager extends EventEmitter {
       // t._ac set = a previous run is still shutting down; it calls pump() when it is done.
       if (t.status !== 'queued' || t._ac || (t.retryAt && t.retryAt > now)) continue;
       active++;
-      this.run(t);
+      void this.run(t);
     }
   }
 
-  async run(t) {
+  private async run(t: LiveTask): Promise<void> {
     t._stop = null;
     t.error = null;
     t.retryAt = 0;
@@ -285,11 +320,11 @@ class DownloadManager extends EventEmitter {
       if (!t.dlUrl) {
         t.status = 'resolving';
         this.changed();
-        t._ac = new AbortController();
+        const ac = (t._ac = new AbortController());
         await this.resolveGate.acquire();
         try {
           if (t._stop) throw new Error('stopped');
-          t.dlUrl = await this.resolver.resolve(t.pageUrl, { signal: t._ac.signal });
+          t.dlUrl = await this.resolver.resolve(t.pageUrl, { signal: ac.signal });
         } finally {
           this.resolveGate.release();
         }
@@ -297,22 +332,24 @@ class DownloadManager extends EventEmitter {
       t.status = 'downloading';
       t._last = t.received;
       this.changed();
-      await this.download(t);
+      await this.download(t, t.dlUrl);
       t.status = 'done';
       t.speed = 0;
       t.attempts = 0;
     } catch (err) {
       t.speed = 0;
-      if (t._stop === 'pause') {
+      // Read through a function: TypeScript can't see that stop() changes t._stop during the awaits.
+      const stop = stopReason(t);
+      if (stop === 'pause') {
         if (t.status !== 'queued') t.status = 'paused'; // user may already have pressed Resume
-      } else if (t._stop === 'schedule') {
+      } else if (stop === 'schedule') {
         if (t.status !== 'paused') t.status = 'queued'; // waits for the next download window
-      } else if (t._stop === 'remove') {
+      } else if (stop === 'remove') {
         // already removed from the list
       } else {
         if (err instanceof LinkExpiredError) t.dlUrl = null; // get a fresh link next time
         t.attempts = (t.attempts || 0) + 1;
-        t.error = err.message || String(err);
+        t.error = err instanceof Error ? err.message : String(err);
         if (t.attempts < MAX_ATTEMPTS && !/not found/i.test(t.error)) {
           t.status = 'queued';
           t.retryAt = Date.now() + 5000 * t.attempts;
@@ -327,15 +364,15 @@ class DownloadManager extends EventEmitter {
     }
   }
 
-  async download(t) {
+  private async download(t: LiveTask, url: string): Promise<void> {
     const tmp = t.savePath + '.part';
     fs.mkdirSync(path.dirname(t.savePath), { recursive: true });
     let offset = fileSize(tmp);
 
-    t._ac = new AbortController();
-    const res = await this.ses.fetch(t.dlUrl, {
+    const ac = (t._ac = new AbortController());
+    const res = await this.ses.fetch(url, {
       headers: offset ? { Range: `bytes=${offset}-` } : {},
-      signal: t._ac.signal,
+      signal: ac.signal,
       cache: 'no-store',
     });
 
@@ -351,6 +388,7 @@ class DownloadManager extends EventEmitter {
       res.body?.cancel().catch(() => {});
       throw new LinkExpiredError('Hoster returned a web page instead of the file, getting a new link');
     }
+    if (!res.body) throw new Error('The hoster sent an empty reply');
 
     if (res.status === 206) {
       const m = /\/(\d+)\s*$/.exec(res.headers.get('content-range') || '');
@@ -363,16 +401,16 @@ class DownloadManager extends EventEmitter {
     this.changed();
 
     const counter = new Transform({
-      transform: (chunk, _enc, cb) => {
+      transform: (chunk: Buffer, _enc, cb) => {
         t.received += chunk.length;
         cb(null, chunk);
       },
     });
     await pipeline(
-      Readable.fromWeb(res.body),
+      Readable.fromWeb(res.body as NodeReadableStream<Uint8Array>),
       counter,
       fs.createWriteStream(tmp, { flags: offset ? 'a' : 'w' }),
-      { signal: t._ac.signal }
+      { signal: ac.signal }
     );
 
     if (t.total && t.received !== t.total) {
@@ -383,7 +421,11 @@ class DownloadManager extends EventEmitter {
   }
 }
 
-function fileSize(p) {
+function stopReason(t: LiveTask): StopReason | null {
+  return t._stop ?? null;
+}
+
+function fileSize(p: string): number {
   try {
     return fs.statSync(p).size;
   } catch {
@@ -391,8 +433,6 @@ function fileSize(p) {
   }
 }
 
-function partSize(t) {
+function partSize(t: Task): number {
   return fileSize(t.savePath + '.part');
 }
-
-module.exports = { DownloadManager, sanitize };

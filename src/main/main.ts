@@ -1,34 +1,48 @@
-const path = require('path');
-const fs = require('fs');
-const {
+import path from 'node:path';
+import fs from 'node:fs';
+import {
   app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification, powerSaveBlocker, powerMonitor, Tray, Menu, nativeImage,
-} = require('electron');
-const store = require('./store');
-const { scrape } = require('./scraper');
-const { Resolver } = require('./resolver');
-const { DownloadManager, sanitize } = require('./downloader');
-const { setupUpdater } = require('./updater');
+  type Session,
+} from 'electron';
+import * as store from './store';
+import { scrape } from './scraper';
+import { Resolver } from './resolver';
+import { DownloadManager, sanitize } from './downloader';
+import { setupUpdater, type Updater } from './updater';
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
 }
 
-let win = null;
-let ses = null;
-let resolver = null;
-let manager = null;
-let linkJob = null; // current "links only" resolve job
-let updater = null;
-let tray = null;
+// Set up in whenReady(), before any window or IPC call can use them.
+let win: BrowserWindow | null = null;
+let ses: Session;
+let resolver: Resolver;
+let manager: DownloadManager;
+let updater: Updater;
+let linkJob: AbortController | null = null; // current "links only" resolve job
+let tray: Tray | null = null;
 let quitting = false; // true once the user really quits: closing the window then ends the app
 
-function send(channel, payload) {
+/** Sends an event to the window; the channel and its payload are checked against IpcEvents. */
+function send<K extends EventChannel>(channel: K, payload: IpcEvents[K]): void {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-function createWindow() {
-  win = new BrowserWindow({
+/** Answers a window request; the channel, arguments and result are checked against IpcInvoke. */
+function handle<K extends InvokeChannel>(
+  channel: K,
+  fn: (...args: IpcInvoke[K][0]) => IpcInvoke[K][1] | Promise<IpcInvoke[K][1]>
+): void {
+  ipcMain.handle(channel, (_e, ...args) => fn(...(args as IpcInvoke[K][0])));
+}
+
+const LIVE: TaskStatus[] = ['downloading', 'resolving', 'queued'];
+const isLive = (t: Task) => LIVE.includes(t.status);
+
+function createWindow(): BrowserWindow {
+  const w = new BrowserWindow({
     width: 1100,
     height: 760,
     minWidth: 820,
@@ -44,37 +58,42 @@ function createWindow() {
       sandbox: true,
     },
   });
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) shell.openExternal(url);
+  win = w;
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:/.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  void w.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
 
   // Closing the window hides it to the tray; downloads keep going. Quit from the tray menu.
-  win.on('close', (e) => {
+  w.on('close', (e) => {
     if (quitting || !tray || !store.getSettings().closeToTray) return;
     e.preventDefault();
-    win.hide();
+    w.hide();
     if (process.platform === 'darwin') app.dock?.hide();
     tellAboutTrayOnce();
   });
-  win.on('session-end', () => (quitting = true)); // Windows is logging off or shutting down
+  w.on('session-end', () => (quitting = true)); // Windows is logging off or shutting down
+  return w;
 }
 
-function showWindow() {
-  if (!win || win.isDestroyed()) return createWindow();
-  if (process.platform === 'darwin') app.dock?.show();
+function showWindow(): void {
+  if (!win || win.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (process.platform === 'darwin') void app.dock?.show();
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
 }
 
-function quitApp() {
+function quitApp(): void {
   quitting = true;
   app.quit();
 }
 
-function tellAboutTrayOnce() {
+function tellAboutTrayOnce(): void {
   if (store.getSettings().trayHintShown) return;
   store.saveSettings({ trayHintShown: true });
   if (!Notification.isSupported()) return;
@@ -88,7 +107,7 @@ function tellAboutTrayOnce() {
 }
 
 // ---------- tray ----------
-function trayImage() {
+function trayImage(): Electron.NativeImage {
   const dir = path.join(__dirname, '..', 'assets');
   if (process.platform === 'darwin') {
     const img = nativeImage.createFromPath(path.join(dir, 'trayTemplate.png')); // picks up @2x itself
@@ -104,9 +123,9 @@ function trayImage() {
 }
 
 // One line about the queue, for the tray's tooltip and menu.
-function queueStatus() {
+function queueStatus(): { text: string; live: Task[] } {
   const tasks = manager.tasks;
-  const live = tasks.filter((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+  const live = tasks.filter(isLive);
   if (!live.length) {
     if (tasks.length && tasks.every((t) => t.status === 'done')) return { text: 'All downloads finished', live };
     const paused = tasks.filter((t) => t.status === 'paused').length;
@@ -126,7 +145,7 @@ function queueStatus() {
   return { text: `Downloading ${live.length} ${live.length === 1 ? 'file' : 'files'}: ${pct}%, ${formatSpeed(speed)}`, live };
 }
 
-function formatSpeed(n) {
+function formatSpeed(n: number): string {
   const u = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
   let i = 0;
   while (n >= 1024 && i < u.length - 1) {
@@ -137,21 +156,22 @@ function formatSpeed(n) {
 }
 
 let trayMenuKey = '';
-let trayTimer = null;
-function updateTray() {
+let trayTimer: NodeJS.Timeout | null = null;
+function updateTray(): void {
   if (!tray || trayTimer) return;
   // Rebuilding a tray menu is slow on some Linux desktops: at most once every 2 seconds.
   trayTimer = setTimeout(() => {
     trayTimer = null;
     if (!tray || tray.isDestroyed()) return;
     const { text, live } = queueStatus();
-    tray.setToolTip(`FR Downloader\n${text}`);
+    const t = tray;
+    t.setToolTip(`FR Downloader\n${text}`);
     const canPause = live.length > 0;
     const canResume = manager.tasks.some((t) => ['paused', 'error'].includes(t.status));
     const key = [text, canPause, canResume].join('|');
     if (key === trayMenuKey) return;
     trayMenuKey = key;
-    tray.setContextMenu(
+    t.setContextMenu(
       Menu.buildFromTemplate([
         { label: 'Open FR Downloader', click: showWindow },
         { type: 'separator' },
@@ -165,7 +185,7 @@ function updateTray() {
   }, trayMenuKey ? 2000 : 0);
 }
 
-function createTray() {
+function createTray(): void {
   try {
     tray = new Tray(trayImage());
   } catch {
@@ -178,7 +198,7 @@ function createTray() {
   updateTray();
 }
 
-function setupSession() {
+function setupSession(): void {
   // One persistent browser session for page fetches, hoster pages and downloads,
   // so the Cloudflare clearance cookie is shared by all of them.
   ses = session.fromPartition('persist:hoster');
@@ -221,22 +241,20 @@ function setupSession() {
 
 // "Keep the computer awake": block system sleep (the screen may still turn off) while parts are
 // downloading or waiting in the queue, including the wait for the schedule's start time.
-let sleepBlocker = null;
-function keepAwake() {
-  const want =
-    store.getSettings().preventSleep &&
-    manager.tasks.some((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+let sleepBlocker: number | null = null;
+function keepAwake(): void {
+  const want = store.getSettings().preventSleep && manager.tasks.some(isLive);
   const on = sleepBlocker !== null && powerSaveBlocker.isStarted(sleepBlocker);
   if (want && !on) sleepBlocker = powerSaveBlocker.start('prevent-app-suspension');
-  if (!want && on) {
+  if (!want && on && sleepBlocker !== null) {
     powerSaveBlocker.stop(sleepBlocker);
     sleepBlocker = null;
   }
 }
 
-function updateProgressBar() {
+function updateProgressBar(): void {
   if (!win || win.isDestroyed()) return;
-  const live = manager.tasks.filter((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+  const live = manager.tasks.filter(isLive);
   if (!live.length) return win.setProgressBar(-1);
   // Parts that haven't started have no size yet: count them at the average known part size.
   const known = manager.tasks.filter((t) => t.total);
@@ -246,10 +264,10 @@ function updateProgressBar() {
   win.setProgressBar(total ? Math.min(1, got / total) : 2); // 2 = indeterminate
 }
 
-function notifyWhenAllDone() {
+function notifyWhenAllDone(): () => void {
   let wasBusy = false;
   return () => {
-    const busy = manager.tasks.some((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+    const busy = manager.tasks.some(isLive);
     if (wasBusy && !busy && manager.tasks.length && Notification.isSupported()) {
       const failed = manager.tasks.filter((t) => t.status === 'error').length;
       const n = new Notification({
@@ -263,53 +281,56 @@ function notifyWhenAllDone() {
   };
 }
 
-async function fetchText(url) {
+async function fetchText(url: string): Promise<string> {
   const res = await ses.fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Page returned HTTP ${res.status}`);
   return res.text();
 }
 
 // ---------- IPC ----------
-function registerIpc() {
-  ipcMain.handle('settings:get', () => store.getSettings());
-  ipcMain.handle('settings:save', (_e, patch) => {
+function registerIpc(): void {
+  handle('settings:get', () => store.getSettings());
+  handle('settings:save', (patch) => {
     const s = store.saveSettings(patch || {});
     manager.checkSchedule(true);
     keepAwake();
     return s;
   });
 
-  ipcMain.handle('schedule:get', () => manager.scheduleState());
-  ipcMain.handle('schedule:override', (_e, on) => manager.setOverride(on));
+  handle('schedule:get', () => manager.scheduleState());
+  handle('schedule:override', (on) => manager.setOverride(on));
 
-  ipcMain.handle('dialog:chooseDir', async () => {
-    const r = await dialog.showOpenDialog(win, {
+  handle('dialog:chooseDir', async () => {
+    const opts: Electron.OpenDialogOptions = {
       properties: ['openDirectory', 'createDirectory'],
       defaultPath: store.getSettings().downloadDir,
-    });
-    return r.canceled ? null : r.filePaths[0];
+    };
+    const r = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+    return r.canceled ? null : (r.filePaths[0] ?? null);
   });
 
-  ipcMain.handle('page:scrape', (_e, input) => scrape(input, fetchText));
+  handle('page:scrape', (input) => scrape(input, fetchText));
 
   // "Links only" mode: resolve direct links without downloading.
-  ipcMain.handle('links:resolve', async (_e, pageUrls) => {
+  handle('links:resolve', async (pageUrls) => {
     if (linkJob) linkJob.abort();
     const job = new AbortController();
     linkJob = job;
     const queue = [...pageUrls];
-    const results = {};
+    const results: ResolveOutcome['results'] = {};
     const workers = Array.from({ length: store.getSettings().resolveConcurrency }, async () => {
       while (queue.length && !job.signal.aborted) {
         const pageUrl = queue.shift();
+        if (!pageUrl) break;
         send('links:progress', { pageUrl, state: 'resolving' });
         try {
           const dl = await resolver.resolve(pageUrl, { signal: job.signal });
           results[pageUrl] = { dl };
           send('links:progress', { pageUrl, state: 'done', dl });
         } catch (err) {
-          results[pageUrl] = { error: err.message };
-          send('links:progress', { pageUrl, state: 'error', error: err.message });
+          const error = err instanceof Error ? err.message : String(err);
+          results[pageUrl] = { error };
+          send('links:progress', { pageUrl, state: 'error', error });
         }
       }
     });
@@ -317,49 +338,50 @@ function registerIpc() {
     if (linkJob === job) linkJob = null;
     return { results, cancelled: job.signal.aborted };
   });
-  ipcMain.handle('links:cancel', () => {
+  handle('links:cancel', () => {
     if (linkJob) linkJob.abort();
   });
 
-  ipcMain.handle('links:save', async (_e, { text, title }) => {
-    const r = await dialog.showSaveDialog(win, {
+  handle('links:save', async ({ text, title }) => {
+    const opts: Electron.SaveDialogOptions = {
       defaultPath: path.join(app.getPath('downloads'), `${sanitize(title || 'links')}.txt`),
       filters: [{ name: 'Text', extensions: ['txt'] }],
-    });
+    };
+    const r = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
     if (r.canceled || !r.filePath) return null;
     fs.writeFileSync(r.filePath, text.endsWith('\n') ? text : text + '\n');
     return r.filePath;
   });
 
-  ipcMain.handle('clipboard:write', (_e, text) => clipboard.writeText(String(text)));
+  handle('clipboard:write', (text) => clipboard.writeText(String(text)));
 
-  ipcMain.handle('downloads:list', () => manager.snapshot());
-  ipcMain.handle('downloads:add', (_e, payload) => manager.add(payload));
-  ipcMain.handle('downloads:action', (_e, { id, action }) => manager.action(id, action));
-  ipcMain.handle('downloads:bulk', (_e, action) => manager.bulk(action));
+  handle('downloads:list', () => manager.snapshot());
+  handle('downloads:add', (payload) => manager.add(payload));
+  handle('downloads:action', ({ id, action }) => manager.action(id, action));
+  handle('downloads:bulk', (action) => manager.bulk(action));
 
-  ipcMain.handle('shell:openPath', (_e, p) => {
+  handle('shell:openPath', (p) => {
     fs.mkdirSync(p, { recursive: true });
     return shell.openPath(p);
   });
-  ipcMain.handle('shell:showItem', (_e, p) => {
+  handle('shell:showItem', (p) => {
     if (fs.existsSync(p)) shell.showItemInFolder(p);
     else if (fs.existsSync(p + '.part')) shell.showItemInFolder(p + '.part');
-    else shell.openPath(path.dirname(p));
+    else void shell.openPath(path.dirname(p));
   });
-  ipcMain.handle('shell:openDebug', () => {
+  handle('shell:openDebug', () => {
     const dir = path.join(app.getPath('userData'), 'debug');
     fs.mkdirSync(dir, { recursive: true });
     return shell.openPath(dir);
   });
-  ipcMain.handle('shell:openExternal', (_e, url) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url);
+  handle('shell:openExternal', async (url) => {
+    if (/^https?:\/\//.test(url)) await shell.openExternal(url);
   });
 
-  ipcMain.handle('update:get', () => updater.getState());
-  ipcMain.handle('update:check', () => updater.check());
-  ipcMain.handle('update:install', () => updater.install());
-  ipcMain.handle('update:openPage', () => updater.openReleasePage());
+  handle('update:get', () => updater.getState());
+  handle('update:check', () => updater.check());
+  handle('update:install', () => updater.install());
+  handle('update:openPage', () => updater.openReleasePage());
 }
 
 // ---------- lifecycle ----------
@@ -367,7 +389,7 @@ function registerIpc() {
 // (the only way back on desktops that show no tray icons).
 app.on('second-instance', showWindow);
 
-app.whenReady().then(() => {
+void app.whenReady().then(() => {
   setupSession();
   updater = setupUpdater({ send });
   registerIpc();

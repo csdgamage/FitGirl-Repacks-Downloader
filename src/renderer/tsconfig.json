@@ -1,0 +1,20 @@
+// The interface: a plain browser script (no imports), compiled to out/renderer/app.js.
+// Shared types come from src/shared/types.d.ts as global declarations.
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "esnext",
+    "types": [],
+    "rootDir": ".",
+    "outDir": "../../out/renderer",
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "include": ["*.ts", "../shared/**/*.d.ts"]
+}

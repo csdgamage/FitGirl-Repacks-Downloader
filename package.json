@@ -3,7 +3,7 @@
   "productName": "FR Downloader",
   "version": "1.0.3",
   "description": "Free desktop app that turns a repack page into direct FuckingFast download links, then downloads them or exports them for JDownloader, IDM or aria2.",
-  "main": "src/main/main.js",
+  "main": "out/main/main.js",
   "desktopName": "fr-downloader.desktop",
   "author": {
     "name": "FR Downloader contributors",
@@ -26,16 +26,20 @@
     "electron"
   ],
   "scripts": {
-    "start": "electron .",
+    "build": "node scripts/build.js",
+    "typecheck": "tsc -p . --noEmit && tsc -p src/renderer --noEmit",
+    "start": "npm run build && electron .",
     "icons": "electron scripts/make-icons.js",
-    "dist": "electron-builder",
-    "dist:linux": "electron-builder --linux",
-    "dist:win": "electron-builder --win",
-    "dist:mac": "electron-builder --mac"
+    "dist": "npm run build && electron-builder",
+    "dist:linux": "npm run build && electron-builder --linux",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build && electron-builder --mac"
   },
   "devDependencies": {
+    "@types/node": "^24.19.4",
     "electron": "^45.6.1",
-    "electron-builder": "^26.18.0"
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
   },
   "build": {
     "appId": "io.github.frdownloader.app",
@@ -50,7 +54,7 @@
       }
     ],
     "files": [
-      "src/**/*",
+      "out/**/*",
       "package.json"
     ],
     "directories": {

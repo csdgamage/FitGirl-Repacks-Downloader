@@ -5,7 +5,9 @@
 
 const DAY_MIN = 24 * 60;
 
-function toMinutes(hhmm) {
+type ScheduleSettings = Pick<Settings, 'scheduleEnabled' | 'scheduleStart' | 'scheduleEnd' | 'scheduleDays'>;
+
+export function toMinutes(hhmm: string | undefined): number | null {
   const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || '');
   if (!m) return null;
   const h = Number(m[1]);
@@ -14,7 +16,7 @@ function toMinutes(hhmm) {
   return h * 60 + min;
 }
 
-function isOpen(s, date = new Date()) {
+export function isOpen(s: ScheduleSettings, date = new Date()): boolean {
   if (!s.scheduleEnabled) return true;
   const start = toMinutes(s.scheduleStart);
   const end = toMinutes(s.scheduleEnd);
@@ -32,7 +34,7 @@ function isOpen(s, date = new Date()) {
 }
 
 // When the window next opens or closes (ms timestamp), or null if it never changes.
-function nextChange(s, from = new Date()) {
+export function nextChange(s: ScheduleSettings, from = new Date()): number | null {
   if (!s.scheduleEnabled) return null;
   const open = isOpen(s, from);
   const t = new Date(from);
@@ -43,5 +45,3 @@ function nextChange(s, from = new Date()) {
   }
   return null;
 }
-
-module.exports = { isOpen, nextChange, toMinutes };

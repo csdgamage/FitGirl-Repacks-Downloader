@@ -297,8 +297,10 @@ Requirements: [Node.js](https://nodejs.org/) 20 or newer and Git.
 git clone https://github.com/csdgamage/FitGirl-Repacks-Downloader.git
 cd FitGirl-Repacks-Downloader
 npm install
-npm start            # run the app
+npm start            # build, then run the app
 ```
+
+The app is written in [TypeScript](https://www.typescriptlang.org/). `npm start` and the `dist` commands compile it into `out/` first, so there's no separate step to remember.
 
 Build installers for your system (output goes to `dist/`):
 
@@ -311,6 +313,8 @@ npm run dist:linux   # Linux: .AppImage + .deb
 Other commands:
 
 ```bash
+npm run build        # compile into out/ without starting the app
+npm run typecheck    # check the types without building (also runs before every release)
 npm run icons        # regenerate all app icons from scripts/make-icons.js
 ```
 
@@ -346,11 +350,14 @@ Repack page ──► scraper ──► list of fuckingfast.co/<id>#<file> links
 
 | Part | File | What it does |
 |---|---|---|
-| Scraper | [`src/main/scraper.js`](src/main/scraper.js) | Reads the page and groups the parts into required and optional. |
-| Resolver | [`src/main/resolver.js`](src/main/resolver.js) | Opens each hoster page in a hidden window, clicks DOWNLOAD and catches the direct link. Shows the window if a human check is needed, and saves a screenshot and log when something fails. |
-| Downloader | [`src/main/downloader.js`](src/main/downloader.js) | Download queue: parallel downloads, `.part` files, HTTP Range resume, retries, fresh links when old ones expire, and a queue that survives restarts. |
-| App shell | [`src/main/main.js`](src/main/main.js) | Window, settings, notifications and the bridge to the interface. |
-| Interface | [`src/renderer/`](src/renderer/) | Plain HTML, CSS and JavaScript. No framework. |
+| Scraper | [`src/main/scraper.ts`](src/main/scraper.ts) | Reads the page and groups the parts into required and optional. |
+| Resolver | [`src/main/resolver.ts`](src/main/resolver.ts) | Opens each hoster page in a hidden window, clicks DOWNLOAD and catches the direct link. Shows the window if a human check is needed, and saves a screenshot and log when something fails. |
+| Downloader | [`src/main/downloader.ts`](src/main/downloader.ts) | Download queue: parallel downloads, `.part` files, HTTP Range resume, retries, fresh links when old ones expire, and a queue that survives restarts. |
+| Schedule | [`src/main/schedule.ts`](src/main/schedule.ts) | Decides whether the current time is inside the download window, and when it next opens or closes. |
+| App shell | [`src/main/main.ts`](src/main/main.ts) | Window, tray, settings, notifications and the bridge to the interface. |
+| Bridge | [`src/preload.ts`](src/preload.ts) | Exposes `window.api` to the interface: the only way it can reach the main process. |
+| Shared types | [`src/shared/types.d.ts`](src/shared/types.d.ts) | Settings, download tasks, the schedule and every message between the main process and the interface. Both sides are checked against it. |
+| Interface | [`src/renderer/`](src/renderer/) | Plain HTML, CSS and TypeScript. No framework. |
 
 Built with [Electron](https://www.electronjs.org/) and packaged with [electron-builder](https://www.electron.build/).
 
@@ -359,7 +366,7 @@ Built with [Electron](https://www.electronjs.org/) and packaged with [electron-b
 Bug reports, ideas and pull requests are welcome.
 
 - **Found a bug?** [Open an issue](https://github.com/csdgamage/FitGirl-Repacks-Downloader/issues/new) with your system (Windows/macOS/Linux), the app version, what you did and what happened. For link problems, attach the files from **Settings → Troubleshooting**.
-- **Want to change something?** Fork the repo, create a branch, make your change, run `npm start` to check it, and open a pull request.
+- **Want to change something?** Fork the repo, create a branch, make your change, run `npm run typecheck` and `npm start` to check it, and open a pull request.
 
 ## Disclaimer
 

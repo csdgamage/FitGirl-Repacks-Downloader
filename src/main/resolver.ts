@@ -11,12 +11,34 @@
 // window is shown so the user can click the Turnstile box or DOWNLOAD themselves; the link is
 // still captured, and the Cloudflare cookie is reused for later files.
 
-const fs = require('fs');
-const path = require('path');
-const { app, BrowserWindow } = require('electron');
+import fs from 'node:fs';
+import path from 'node:path';
+import { app, BrowserWindow, type Session } from 'electron';
 
 const DL_SRC = String.raw`https?:\/\/(?:dl\.fuckingfast\.co\/[^\s"'<>\\)]+|(?:www\.)?fuckingfast\.co\/dl\/[^\s"'<>\\)]+)`;
-const DL_RE = new RegExp(DL_SRC);
+export const DL_RE = new RegExp(DL_SRC);
+
+/** Why the lookup window is shown: a Cloudflare check, or the DOWNLOAD button needs a real click. */
+export type NeedsUserReason = 'challenge' | 'click';
+
+/** What PROBE returns from the page. */
+interface PageInfo {
+  dl: string | null;
+  title: string;
+  text: string;
+  rateLimited: boolean;
+  hasButton: boolean;
+  ready: DocumentReadyState;
+}
+type DocumentReadyState = 'loading' | 'interactive' | 'complete';
+
+type Capture = (url: string, source: string, isDownload?: boolean) => void;
+
+export interface ResolveOptions {
+  signal?: AbortSignal;
+  hiddenTimeoutMs?: number;
+  visibleTimeoutMs?: number;
+}
 
 // Runs in the page's main world. Safe to call repeatedly: it installs the hooks once per document.
 const HOOK = `(() => {
@@ -99,13 +121,16 @@ const CLICK_DOWNLOAD = `(() => {
   return true;
 })()`;
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-class Resolver {
-  constructor(ses, { onNeedsUser } = {}) {
+export class Resolver {
+  private readonly ses: Session;
+  private readonly onNeedsUser: (reason: NeedsUserReason, pageUrl: string) => void;
+  private readonly captures = new Map<number, Capture>(); // webContents.id -> capture callback
+
+  constructor(ses: Session, { onNeedsUser }: { onNeedsUser?: (reason: NeedsUserReason, pageUrl: string) => void } = {}) {
     this.ses = ses;
     this.onNeedsUser = onNeedsUser || (() => {});
-    this.captures = new Map(); // webContents.id -> callback(url, source)
 
     // A resolver window that starts a real download: cancel it and keep its URL.
     ses.on('will-download', (event, item, wc) => {
@@ -117,7 +142,7 @@ class Resolver {
     });
   }
 
-  async resolve(pageUrl, { signal, hiddenTimeoutMs = 60000, visibleTimeoutMs = 240000 } = {}) {
+  async resolve(pageUrl: string, { signal, hiddenTimeoutMs = 60000, visibleTimeoutMs = 240000 }: ResolveOptions = {}): Promise<string> {
     const win = new BrowserWindow({
       show: false,
       width: 960,
@@ -133,9 +158,9 @@ class Resolver {
       },
     });
     const wc = win.webContents;
-    const navLog = [];
-    let captured = null;
-    const capture = (url, source, isDownload = false) => {
+    const navLog: string[] = [];
+    let captured: string | null = null;
+    const capture: Capture = (url, source, isDownload = false) => {
       navLog.push(`${source}: ${url}`);
       if (captured) return;
       let host = '';
@@ -145,6 +170,7 @@ class Resolver {
       // A download started from this window on the hoster's domain is the file itself.
       if (DL_RE.test(url) || (isDownload && /(^|\.)fuckingfast\.co$/.test(host))) captured = url;
     };
+    const capturedUrl = () => captured;
     this.captures.set(wc.id, capture);
 
     wc.setWindowOpenHandler(({ url }) => {
@@ -167,17 +193,17 @@ class Resolver {
     wc.on('did-navigate', (_e, url, code) => navLog.push(`loaded ${code}: ${url}`));
     wc.on('dom-ready', () => wc.executeJavaScript(HOOK, true).catch(() => {}));
 
-    let lastInfo = null;
+    let lastInfo: PageInfo | null = null;
     try {
       wc.loadURL(pageUrl).catch(() => {}); // load errors show up through the probe loop / timeout
       const start = Date.now();
       let shown = false;
-      let challengeSince = null;
-      let pageSince = null; // when the real file page (not the challenge) appeared
+      let challengeSince: number | null = null;
+      let pageSince: number | null = null; // when the real file page (not the challenge) appeared
       let clicks = 0;
       let lastClick = 0;
 
-      const show = (reason) => {
+      const show = (reason: NeedsUserReason) => {
         if (shown) return;
         shown = true;
         win.setTitle(reason === 'challenge' ? 'Verify you are human (this window closes by itself)' : 'Click DOWNLOAD (this window closes by itself)');
@@ -189,12 +215,14 @@ class Resolver {
       while (true) {
         if (signal && signal.aborted) throw new Error('Cancelled');
         if (win.isDestroyed()) throw new Error('The lookup window was closed');
-        if (captured) return captured;
+        // Read through a function: TypeScript can't see that the capture callback sets it.
+        const got = capturedUrl();
+        if (got) return got;
 
-        let info = null;
+        let info: PageInfo | null = null;
         try {
           await wc.executeJavaScript(HOOK, true);
-          info = await wc.executeJavaScript(PROBE, true);
+          info = (await wc.executeJavaScript(PROBE, true)) as PageInfo;
         } catch {
           // mid-navigation (Cloudflare reloads the page after its check)
         }
@@ -220,7 +248,7 @@ class Resolver {
             }
             // Up to 3 automatic clicks, a few seconds apart, after the page has settled.
             if (!shown && clicks < 3 && Date.now() - pageSince > 1500 && Date.now() - lastClick > 2500) {
-              const ok = await wc.executeJavaScript(CLICK_DOWNLOAD, true).catch(() => false);
+              const ok = (await wc.executeJavaScript(CLICK_DOWNLOAD, true).catch(() => false)) as boolean;
               lastClick = Date.now();
               clicks++;
               navLog.push(`auto-click ${clicks}: ${ok ? 'button found' : 'no button'}`);
@@ -234,7 +262,8 @@ class Resolver {
         if (Date.now() - start > limit) throw new Error('Timed out waiting for the download link');
         await sleep(500);
       }
-    } catch (err) {
+    } catch (e) {
+      const err = e instanceof Error ? e : new Error(String(e));
       if (!/Cancelled/.test(err.message)) {
         const where = await this.saveDebug(win, pageUrl, err, lastInfo, navLog);
         if (where) err.message += ` (details saved in ${where})`;
@@ -247,7 +276,7 @@ class Resolver {
   }
 
   // Screenshot + HTML + event log of a failed lookup, so layout changes can be diagnosed.
-  async saveDebug(win, pageUrl, err, info, navLog) {
+  private async saveDebug(win: BrowserWindow, pageUrl: string, err: Error, info: PageInfo | null, navLog: string[]): Promise<string | null> {
     try {
       if (win.isDestroyed()) return null;
       const dir = path.join(app.getPath('userData'), 'debug');
@@ -255,8 +284,8 @@ class Resolver {
       const id = (pageUrl.split('#')[0].split('/').pop() || 'page').replace(/[^\w-]/g, '');
       const base = path.join(dir, `${new Date().toISOString().replace(/[:.]/g, '-')}-${id}`);
       const wc = win.webContents;
-      const html = await wc.executeJavaScript('document.documentElement.outerHTML', true).catch(() => '');
-      const pageLog = await wc.executeJavaScript('(window.__ff && window.__ff.log) || []', true).catch(() => []);
+      const html = (await wc.executeJavaScript('document.documentElement.outerHTML', true).catch(() => '')) as string;
+      const pageLog = (await wc.executeJavaScript('(window.__ff && window.__ff.log) || []', true).catch(() => [])) as string[];
       const png = await wc.capturePage().catch(() => null);
       fs.writeFileSync(base + '.html', html || '');
       if (png && !png.isEmpty()) fs.writeFileSync(base + '.png', png.toPNG());
@@ -288,5 +317,3 @@ class Resolver {
     }
   }
 }
-
-module.exports = { Resolver, DL_RE };

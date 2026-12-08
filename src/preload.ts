@@ -1,13 +1,24 @@
-const { contextBridge, ipcRenderer } = require('electron');
+// The bridge between the window and the main process, exposed as `window.api`.
+// The window runs sandboxed: this file can only load 'electron', so it must not import local files
+// (the shared types are global declarations, which need no import).
+import { contextBridge, ipcRenderer } from 'electron';
 
-const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
-const on = (channel) => (cb) => {
-  const listener = (_e, payload) => cb(payload);
-  ipcRenderer.on(channel, listener);
-  return () => ipcRenderer.removeListener(channel, listener);
-};
+const invoke =
+  <K extends InvokeChannel>(channel: K) =>
+  (...args: IpcInvoke[K][0]) =>
+    ipcRenderer.invoke(channel, ...args) as Promise<IpcInvoke[K][1]>;
 
-contextBridge.exposeInMainWorld('api', {
+const on =
+  <K extends EventChannel>(channel: K) =>
+  (cb: (payload: IpcEvents[K]) => void) => {
+    const listener = (_e: Electron.IpcRendererEvent, payload: IpcEvents[K]) => cb(payload);
+    ipcRenderer.on(channel, listener);
+    return () => {
+      ipcRenderer.removeListener(channel, listener);
+    };
+  };
+
+const api: Api = {
   platform: process.platform,
   getSettings: invoke('settings:get'),
   saveSettings: invoke('settings:save'),
@@ -19,7 +30,7 @@ contextBridge.exposeInMainWorld('api', {
   copy: invoke('clipboard:write'),
   listDownloads: invoke('downloads:list'),
   addDownloads: invoke('downloads:add'),
-  downloadAction: (id, action) => ipcRenderer.invoke('downloads:action', { id, action }),
+  downloadAction: (id, action) => invoke('downloads:action')({ id, action }),
   bulk: invoke('downloads:bulk'),
   openPath: invoke('shell:openPath'),
   showItem: invoke('shell:showItem'),
@@ -36,4 +47,6 @@ contextBridge.exposeInMainWorld('api', {
   getSchedule: invoke('schedule:get'),
   setScheduleOverride: invoke('schedule:override'),
   onSchedule: on('schedule:update'),
-});
+};
+
+contextBridge.exposeInMainWorld('api', api);

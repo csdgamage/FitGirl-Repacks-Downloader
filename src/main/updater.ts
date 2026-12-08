@@ -3,21 +3,30 @@
 // Other builds only announce it and link to the release page:
 //   - macOS builds are unsigned, and macOS refuses to self-update unsigned apps;
 //   - the Windows portable .exe and the .deb package can't replace themselves.
-const { app, shell } = require('electron');
+import { app, shell } from 'electron';
 
 const RELEASES_URL = 'https://github.com/csdgamage/FitGirl-Repacks-Downloader/releases/latest';
 const FIRST_CHECK_MS = 10 * 1000;
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
 
-function canSelfInstall() {
+export interface Updater {
+  getState(): UpdateState;
+  check(): Promise<UpdateState>;
+  install(): void;
+  openReleasePage(): Promise<void>;
+}
+
+type Send = <K extends EventChannel>(channel: K, payload: IpcEvents[K]) => void;
+
+function canSelfInstall(): boolean {
   if (process.platform === 'win32') return !process.env.PORTABLE_EXECUTABLE_DIR;
   if (process.platform === 'linux') return !!process.env.APPIMAGE;
   return false;
 }
 
-function setupUpdater({ send }) {
-  let state = { status: 'idle', current: app.getVersion(), latest: null, percent: 0, error: null };
-  const set = (patch) => {
+export function setupUpdater({ send }: { send: Send }): Updater {
+  let state: UpdateState = { status: 'idle', current: app.getVersion(), latest: null, percent: 0, error: null };
+  const set = (patch: Partial<UpdateState>) => {
     state = { ...state, ...patch };
     send('update:state', state);
   };
@@ -32,7 +41,8 @@ function setupUpdater({ send }) {
     };
   }
 
-  const { autoUpdater } = require('electron-updater');
+  // Loaded only in packaged builds: it isn't needed (and complains) when running from source.
+  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater');
   const selfInstall = canSelfInstall();
   autoUpdater.autoDownload = selfInstall;
   autoUpdater.autoInstallOnAppQuit = selfInstall;
@@ -52,8 +62,8 @@ function setupUpdater({ send }) {
     if (state.status !== 'ready') set({ status: 'error', error: String(err?.message || err).split('\n')[0] });
   });
 
-  let checking = null;
-  async function check() {
+  let checking: Promise<unknown> | null = null;
+  async function check(): Promise<UpdateState> {
     if (state.status === 'ready' || state.status === 'downloading') return state;
     if (!checking) {
       checking = autoUpdater
@@ -80,5 +90,3 @@ function setupUpdater({ send }) {
     openReleasePage: () => shell.openExternal(RELEASES_URL),
   };
 }
-
-module.exports = { setupUpdater };

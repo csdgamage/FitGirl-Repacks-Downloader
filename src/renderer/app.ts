@@ -1,21 +1,42 @@
-/* global api */
-const $ = (sel) => document.querySelector(sel);
+// The app's interface: a plain browser script (no imports), compiled to out/renderer/app.js.
+// `api` is the bridge from src/preload.ts; the shared types come from src/shared/types.d.ts.
 
-const state = {
+/** The element for a selector; the page always has it, so a missing one is a bug worth a loud error. */
+function $<T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document): T {
+  const el = root.querySelector<T>(sel);
+  if (!el) throw new Error(`Missing element: ${sel}`);
+  return el;
+}
+
+type Mode = 'download' | 'links';
+type View = 'files' | 'downloads';
+
+const state: {
+  mode: Mode;
+  settings: Settings | null; // loaded at startup
+  page: ScrapeResult | null;
+  selected: Set<string>; // pageUrls
+  linkStates: Record<string, LinkState>; // pageUrl -> lookup state
+  collapsed: Set<string>; // groups
+  tasks: Task[];
+  resolveJob: string[] | null; // pageUrls of the running "get direct links" job
+  view: View;
+  schedule: ScheduleState; // from the main process
+} = {
   mode: 'download',
   settings: null,
-  page: null, // { title, sourceUrl, files: [...] }
-  selected: new Set(), // pageUrls
-  linkStates: {}, // pageUrl -> { state, dl, error }
+  page: null,
+  selected: new Set(),
+  linkStates: {},
   collapsed: new Set(),
   tasks: [],
-  resolveJob: null, // pageUrls of the running "get direct links" job
-  view: 'files', // 'files' | 'downloads'
-  schedule: { enabled: false, open: true, override: false }, // from the main process
+  resolveJob: null,
+  view: 'files',
+  schedule: { enabled: false, open: true, override: false, start: '00:00', end: '07:00', days: [], nextChange: null },
 };
 
 // ---------- icons (stroke icons, 24px grid) ----------
-const ICONS = {
+const ICONS: Record<string, string> = {
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   // app mark: bolt dropping into a download tray (same artwork as the app icon)
   logo: '<polygon points="12.65,1.5 6.15,9.3 12,9.3 11.35,14.5 17.85,6.7 12,6.7" fill="currentColor" stroke-width="0.6"/><path d="M3.5 14.5v3.5a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3.5" stroke-width="2.3"/>',
@@ -53,30 +74,31 @@ const ICONS = {
   inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
 };
 
-function icon(name) {
+function icon(name: string): string {
   return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 }
 
-function hydrateIcons(root = document) {
-  root.querySelectorAll('i[data-icon]:not([data-done])').forEach((el) => {
-    el.innerHTML = icon(el.dataset.icon);
+function hydrateIcons(root: ParentNode = document): void {
+  root.querySelectorAll<HTMLElement>('i[data-icon]:not([data-done])').forEach((el) => {
+    el.innerHTML = icon(el.dataset.icon || '');
     el.dataset.done = '1';
   });
 }
 
 // ---------- helpers ----------
-function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+function esc(s: unknown): string {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ESCAPES[c] ?? c);
 }
 
-function bytes(n) {
+function bytes(n: number): string {
   if (!n) return '0 B';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];
   const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
   return `${(n / 1024 ** i).toFixed(i >= 2 ? 1 : 0)} ${u[i]}`;
 }
 
-function eta(sec) {
+function eta(sec: number): string {
   if (!isFinite(sec) || sec <= 0) return '';
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
@@ -84,48 +106,48 @@ function eta(sec) {
   return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
 }
 
-function plural(n, word) {
+function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
-function partOf(name) {
+function partOf(name: string): string {
   const m = /\.part0*(\d+)\.rar$/i.exec(name);
   return m ? `P${m[1]}` : '';
 }
 
-function cleanErr(err) {
-  return String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+function cleanErr(err: unknown): string {
+  return String(err instanceof Error ? err.message : err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
-function setText(el, text) {
+function setText(el: HTMLElement, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
 
 // ---------- toasts ----------
-const TOAST_ICON = { ok: 'checkCircle', warn: 'alert', err: 'alert', info: 'info' };
-function toast(text, kind = 'info', ms = 5000) {
+const TOAST_ICON: Record<ToastKind, string> = { ok: 'checkCircle', warn: 'alert', err: 'alert', info: 'info' };
+function toast(text: string, kind: ToastKind = 'info', ms = 5000): void {
   const el = document.createElement('div');
   el.className = `toast ${kind}`;
   el.innerHTML = `<span class="toast-icon">${icon(TOAST_ICON[kind] || 'info')}</span>
     <span class="toast-text"></span>
     <button class="toast-close" aria-label="Dismiss">${icon('x')}</button>
     <span class="toast-timer"></span>`;
-  el.querySelector('.toast-text').textContent = text;
-  el.querySelector('.toast-timer').style.animationDuration = ms + 'ms';
+  $('.toast-text', el).textContent = text;
+  $('.toast-timer', el).style.animationDuration = ms + 'ms';
   const close = () => {
     if (el.classList.contains('out')) return;
     el.classList.add('out');
     setTimeout(() => el.remove(), 250);
   };
-  el.querySelector('.toast-close').addEventListener('click', close);
-  el.querySelector('.toast-timer').addEventListener('animationend', close);
+  $('.toast-close', el).addEventListener('click', close);
+  $('.toast-timer', el).addEventListener('animationend', close);
   $('#toasts').prepend(el);
   const all = $('#toasts').children;
-  if (all.length > 4) all[all.length - 1].remove();
+  if (all.length > 4) all[all.length - 1]?.remove();
 }
 
 // ---------- groups ----------
-function groupLabel(group) {
+function groupLabel(group: string): string {
   if (group === 'main') return 'Required files';
   return group
     .replace(/^fg-(selective|optional)-/i, '')
@@ -134,27 +156,28 @@ function groupLabel(group) {
     .replace(/\b(Hd|Sd|Uhd|4k)\b/g, (w) => w.toUpperCase());
 }
 
-function groups() {
-  const map = new Map();
+function groups(): [string, RepackFile[]][] {
+  const map = new Map<string, RepackFile[]>();
   for (const f of state.page?.files || []) {
-    if (!map.has(f.group)) map.set(f.group, []);
-    map.get(f.group).push(f);
+    const list = map.get(f.group) ?? [];
+    list.push(f);
+    map.set(f.group, list);
   }
   return [...map.entries()];
 }
 
-function selectedFiles() {
+function selectedFiles(): RepackFile[] {
   return (state.page?.files || []).filter((f) => state.selected.has(f.pageUrl));
 }
 
 // ---------- mode ----------
-function setMode(mode) {
+function setMode(mode: Mode): void {
   state.mode = mode;
   $('#modeSwitch').dataset.mode = mode;
-  document.querySelectorAll('.segmented button').forEach((b) => {
+  document.querySelectorAll<HTMLElement>('.segmented button').forEach((b) => {
     const on = b.dataset.mode === mode;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-selected', on);
+    b.setAttribute('aria-selected', String(on));
   });
   $('#downloadActions').hidden = mode !== 'download';
   $('#linkActions').hidden = mode !== 'links';
@@ -163,26 +186,26 @@ function setMode(mode) {
   renderFiles();
 }
 
-document.querySelectorAll('[data-choose]').forEach((btn) =>
+document.querySelectorAll<HTMLElement>('[data-choose]').forEach((btn) =>
   btn.addEventListener('click', async () => {
-    const mode = btn.dataset.choose;
-    if ($('#rememberMode').checked) state.settings = await api.saveSettings({ mode });
+    const mode = btn.dataset.choose as Mode;
+    if ($<HTMLInputElement>('#rememberMode').checked) state.settings = await api.saveSettings({ mode });
     $('#modeModal').hidden = true;
     setMode(mode);
-    $('#source').focus();
+    $<HTMLTextAreaElement>('#source').focus();
   })
 );
-document.querySelectorAll('.segmented button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+document.querySelectorAll<HTMLElement>('.segmented button').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
 
 // ---------- view tabs ----------
-const ACTIVE = ['downloading', 'resolving'];
+const ACTIVE: TaskStatus[] = ['downloading', 'resolving'];
 
 // A part's size is only known once its download starts. Repack parts are cut to the same size,
 // so parts that haven't started yet are counted at the average size of the known ones.
-function overallProgress(tasks) {
+function overallProgress(tasks: Task[]) {
   const known = tasks.filter((t) => t.total);
   const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
-  const sizeOf = (t) => t.total || Math.max(avg, t.received || 0);
+  const sizeOf = (t: Task) => t.total || Math.max(avg, t.received || 0);
   const done = tasks.filter((t) => t.status === 'done').length;
   const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
   const tot = tasks.reduce((a, t) => a + sizeOf(t), 0);
@@ -192,7 +215,7 @@ function overallProgress(tasks) {
   return { done, got, tot, remaining, estimated, sizeKnown: avg > 0, pct };
 }
 
-function renderTabs() {
+function renderTabs(): void {
   const tasks = state.tasks;
   // The Downloads tab only matters in download mode, or once something is in the queue.
   const showTabs = state.mode === 'download' || tasks.length > 0;
@@ -202,10 +225,10 @@ function renderTabs() {
   $('#viewTabs').hidden = !showTabs;
   // Give the lists the room once there's something to show.
   $('#hero').classList.toggle('compact', !!state.page || tasks.length > 0);
-  document.querySelectorAll('#viewTabs .tab').forEach((b) => {
+  document.querySelectorAll<HTMLElement>('#viewTabs .tab').forEach((b) => {
     const on = b.dataset.view === view;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-selected', on);
+    b.setAttribute('aria-selected', String(on));
   });
   $('#filesCard').hidden = view !== 'files' || !state.page;
   $('#filesEmpty').hidden = view !== 'files' || !!state.page || !showTabs;
@@ -229,39 +252,39 @@ function renderTabs() {
   if (badge.className !== cls) badge.className = cls;
 }
 
-function setView(view) {
+function setView(view: View): void {
   if (state.view === view) return renderTabs();
   state.view = view;
   renderTabs();
 }
 
-document.querySelectorAll('#viewTabs .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view)));
+document.querySelectorAll<HTMLElement>('#viewTabs .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view as View)));
 
 // ---------- search ----------
-function autosize() {
-  const ta = $('#source');
+function autosize(): void {
+  const ta = $<HTMLTextAreaElement>('#source');
   ta.style.height = 'auto';
   ta.style.height = Math.min(ta.scrollHeight, 160) + 'px';
 }
-$('#source').addEventListener('input', autosize);
+$<HTMLTextAreaElement>('#source').addEventListener('input', autosize);
 
-async function fetchPage() {
-  const input = $('#source').value.trim();
+async function fetchPage(): Promise<void> {
+  const input = $<HTMLTextAreaElement>('#source').value.trim();
   $('#fetchError').hidden = true;
   if (!input) {
-    $('#source').focus();
+    $<HTMLTextAreaElement>('#source').focus();
     return;
   }
   const btn = $('#fetchBtn');
   btn.classList.add('loading');
-  setText(btn.querySelector('.label'), 'Searching…');
+  setText($('.label', btn), 'Searching…');
   try {
     const page = await api.scrape(input);
     state.page = page;
     state.linkStates = {};
     state.selected = new Set(page.files.filter((f) => !f.optional).map((f) => f.pageUrl));
     state.collapsed = new Set(groups().filter(([g]) => g !== 'main').map(([g]) => g));
-    $('#linksText').value = '';
+    $<HTMLTextAreaElement>('#linksText').value = '';
     $('#linkOutput').hidden = true;
     renderFiles();
     $('#filesScroll').scrollTop = 0;
@@ -271,12 +294,12 @@ async function fetchPage() {
     $('#fetchError').hidden = false;
   } finally {
     btn.classList.remove('loading');
-    setText(btn.querySelector('.label'), 'Find files');
+    setText($('.label', btn), 'Find files');
   }
 }
 
 $('#fetchBtn').addEventListener('click', fetchPage);
-$('#source').addEventListener('keydown', (e) => {
+$<HTMLTextAreaElement>('#source').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
     fetchPage();
@@ -284,7 +307,7 @@ $('#source').addEventListener('keydown', (e) => {
 });
 
 // ---------- file list ----------
-function linkPill(ls) {
+function linkPill(ls: LinkState | undefined): string {
   if (state.mode !== 'links' || !ls) return '';
   if (ls.state === 'queued') return '<span class="pill">Queued</span>';
   if (ls.state === 'resolving') return '<span class="pill warn live">Looking up</span>';
@@ -293,10 +316,11 @@ function linkPill(ls) {
   return '';
 }
 
-function renderFiles() {
-  if (!state.page) return;
-  $('#gameTitle').textContent = state.page.title;
-  const files = state.page.files;
+function renderFiles(): void {
+  const page = state.page;
+  if (!page) return;
+  $('#gameTitle').textContent = page.title;
+  const files = page.files;
   const sel = state.selected.size;
   const opt = files.filter((f) => f.optional).length;
   $('#filesSummary').innerHTML =
@@ -334,7 +358,7 @@ function renderFiles() {
     })
     .join('');
 
-  document.querySelectorAll('[data-group]').forEach((cb) => {
+  document.querySelectorAll<HTMLInputElement>('[data-group]').forEach((cb) => {
     const list = files.filter((f) => f.group === cb.dataset.group);
     const n = list.filter((f) => state.selected.has(f.pageUrl)).length;
     cb.indeterminate = n > 0 && n < list.length;
@@ -344,24 +368,26 @@ function renderFiles() {
   $('#folderPath').textContent = `\u200E${state.settings?.downloadDir || ''}\u200E`;
   $('#folderPath').title = state.settings?.downloadDir || '';
   setText($('#startDownload .label'), sel ? `Download ${plural(sel, 'file')}` : 'Download');
-  $('#startDownload').disabled = !sel;
-  $('#resolveLinks').disabled = !sel || !$('#cancelResolve').hidden;
-  $('#copyPageLinks').disabled = !sel;
+  $<HTMLButtonElement>('#startDownload').disabled = !sel;
+  $<HTMLButtonElement>('#resolveLinks').disabled = !sel || !$('#cancelResolve').hidden;
+  $<HTMLButtonElement>('#copyPageLinks').disabled = !sel;
 }
 
 $('#groups').addEventListener('click', (e) => {
-  const head = e.target.closest('[data-toggle]');
-  if (head && e.target.tagName !== 'INPUT') {
-    const g = head.dataset.toggle;
+  const target = e.target as HTMLElement;
+  const head = target.closest<HTMLElement>('[data-toggle]');
+  if (head && target.tagName !== 'INPUT') {
+    const g = head.dataset.toggle || '';
     state.collapsed.has(g) ? state.collapsed.delete(g) : state.collapsed.add(g);
     renderFiles();
   }
 });
 $('#groups').addEventListener('change', (e) => {
-  const t = e.target;
-  if (t.dataset.file) {
-    t.checked ? state.selected.add(t.dataset.file) : state.selected.delete(t.dataset.file);
-  } else if (t.dataset.group) {
+  const t = e.target as HTMLInputElement;
+  const file = t.dataset.file;
+  if (file) {
+    t.checked ? state.selected.add(file) : state.selected.delete(file);
+  } else if (t.dataset.group && state.page) {
     for (const f of state.page.files) {
       if (f.group !== t.dataset.group) continue;
       t.checked ? state.selected.add(f.pageUrl) : state.selected.delete(f.pageUrl);
@@ -370,11 +396,13 @@ $('#groups').addEventListener('change', (e) => {
   renderFiles();
 });
 $('#selectAll').addEventListener('click', () => {
+  if (!state.page) return;
   state.selected = new Set(state.page.files.map((f) => f.pageUrl));
   state.collapsed.clear();
   renderFiles();
 });
 $('#selectMain').addEventListener('click', () => {
+  if (!state.page) return;
   state.selected = new Set(state.page.files.filter((f) => !f.optional).map((f) => f.pageUrl));
   renderFiles();
 });
@@ -388,16 +416,16 @@ $('#changeFolder').addEventListener('click', async () => {
   }
 });
 
-$('#startDownload').addEventListener('click', async () => {
+$<HTMLButtonElement>('#startDownload').addEventListener('click', async () => {
   const files = selectedFiles();
-  if (!files.length) return;
+  if (!files.length || !state.page) return;
   const { added, dir } = await api.addDownloads({ title: state.page.sourceUrl ? state.page.title : '', files });
   const later = scheduleHeld() ? ` They start at ${fmtTime(state.schedule.start)}.` : '';
   toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}.${later}` : 'Those files are already in the queue.', added ? 'ok' : 'info', later ? 8000 : 5000);
   setView('downloads');
 });
 
-const STATUS = {
+const STATUS: Record<TaskStatus, [label: string, cls: string]> = {
   downloading: ['Downloading', 'info live'],
   resolving: ['Getting link', 'warn live'],
   queued: ['Waiting', ''],
@@ -405,10 +433,10 @@ const STATUS = {
   done: ['Completed', 'ok'],
   error: ['Failed', 'err'],
 };
-const STATUS_ICON = { downloading: 'download', resolving: 'link', queued: 'clock', paused: 'pause', done: 'check', error: 'alert' };
+const STATUS_ICON: Record<TaskStatus, string> = { downloading: 'download', resolving: 'link', queued: 'clock', paused: 'pause', done: 'check', error: 'alert' };
 
-function actionsFor(t) {
-  const b = [];
+function actionsFor(t: Task): string {
+  const b: [act: string, icon: string, label: string, cls?: string][] = [];
   if (['downloading', 'resolving', 'queued'].includes(t.status)) b.push(['pause', 'pause', 'Pause']);
   if (t.status === 'paused') b.push(['resume', 'play', 'Resume']);
   if (t.status === 'error') b.push(['retry', 'retry', 'Retry']);
@@ -420,10 +448,29 @@ function actionsFor(t) {
     .join('');
 }
 
-const rowCache = new Map(); // task id -> element
+/** A download row, with its parts looked up once so live updates are cheap. */
+interface RowParts {
+  icon: HTMLElement;
+  name: HTMLElement;
+  pill: HTMLElement;
+  part: HTMLElement;
+  bar: HTMLElement;
+  size: HTMLElement;
+  speed: HTMLElement;
+  eta: HTMLElement;
+  pct: HTMLElement;
+  err: HTMLElement;
+  actions: HTMLElement;
+}
+interface Row extends HTMLDivElement {
+  _: RowParts;
+  _status: string | null; // what the pill, icon and buttons were last drawn for
+}
 
-function buildRow(t) {
-  const el = document.createElement('div');
+const rowCache = new Map<string, Row>(); // task id -> element
+
+function buildRow(t: Task): Row {
+  const el = document.createElement('div') as Row;
   el.className = 'dl';
   el.innerHTML = `
     <div class="dl-icon"></div>
@@ -437,33 +484,34 @@ function buildRow(t) {
     </div>
     <div class="dl-actions"></div>`;
   el._ = {
-    icon: el.querySelector('.dl-icon'),
-    name: el.querySelector('.dl-name'),
-    pill: el.querySelector('.pill'),
-    part: el.querySelector('.part'),
-    bar: el.querySelector('.bar > i'),
-    size: el.querySelector('.m-size'),
-    speed: el.querySelector('.m-speed'),
-    eta: el.querySelector('.m-eta'),
-    pct: el.querySelector('.m-pct'),
-    err: el.querySelector('.dl-err'),
-    actions: el.querySelector('.dl-actions'),
+    icon: $('.dl-icon', el),
+    name: $('.dl-name', el),
+    pill: $('.pill', el),
+    part: $('.part', el),
+    bar: $('.bar > i', el),
+    size: $('.m-size', el),
+    speed: $('.m-speed', el),
+    eta: $('.m-eta', el),
+    pct: $('.m-pct', el),
+    err: $('.dl-err', el),
+    actions: $('.dl-actions', el),
   };
+  el._status = null;
   el._.name.textContent = t.name;
   el._.name.title = t.savePath;
   el._.part.textContent = partOf(t.name);
   return el;
 }
 
-function updateRow(el, t) {
+function updateRow(el: Row, t: Task): void {
   const r = el._;
   const held = t.status === 'queued' && scheduleHeld();
   const key = held ? 'scheduled' : t.status;
   if (el._status !== key) {
     el._status = key;
     el.dataset.status = t.status;
-    r.icon.innerHTML = icon(held ? 'moon' : STATUS_ICON[t.status] || 'file');
-    const [label, cls] = held ? ['Scheduled', 'sched'] : STATUS[t.status] || [t.status, ''];
+    r.icon.innerHTML = icon(held ? 'moon' : STATUS_ICON[t.status]);
+    const [label, cls] = held ? ['Scheduled', 'sched'] : STATUS[t.status];
     r.pill.className = `pill ${cls}`;
     r.pill.textContent = label;
     r.actions.innerHTML = actionsFor(t);
@@ -489,7 +537,7 @@ function updateRow(el, t) {
   setText(r.err, t.error && t.status !== 'done' ? t.error : '');
 }
 
-function renderDownloads() {
+function renderDownloads(): void {
   const tasks = state.tasks;
   const list = $('#downloads');
   renderTabs();
@@ -544,20 +592,22 @@ function renderDownloads() {
 }
 
 $('#downloads').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-act]');
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
   if (!b) return;
   const t = state.tasks.find((x) => x.id === b.dataset.id);
   if (!t) return;
-  if (b.dataset.act === 'show') return api.showItem(t.savePath);
-  if (b.dataset.act === 'cancel' && !confirm(`Cancel "${t.name}" and delete the partial file?`)) return;
-  api.downloadAction(t.id, b.dataset.act);
+  const act = b.dataset.act as TaskAction | 'show';
+  if (act === 'show') return void api.showItem(t.savePath);
+  if (act === 'cancel' && !confirm(`Cancel "${t.name}" and delete the partial file?`)) return;
+  void api.downloadAction(t.id, act);
 });
 $('#resumeAll').addEventListener('click', () => api.bulk('resumeAll'));
 $('#pauseAll').addEventListener('click', () => api.bulk('pauseAll'));
 $('#clearDone').addEventListener('click', () => api.bulk('clearDone'));
 $('#openFolder').addEventListener('click', () => {
   const last = state.tasks[state.tasks.length - 1];
-  api.openPath(last ? last.savePath.replace(/[\\/][^\\/]*$/, '') : state.settings.downloadDir);
+  const dir = last ? last.savePath.replace(/[\\/][^\\/]*$/, '') : state.settings?.downloadDir;
+  if (dir) void api.openPath(dir);
 });
 
 api.onDownloads((tasks) => {
@@ -566,18 +616,17 @@ api.onDownloads((tasks) => {
 });
 
 // ---------- links mode ----------
-function readyLinks() {
+function readyLinks(): string[] {
   return selectedFiles()
-    .map((f) => state.linkStates[f.pageUrl])
-    .filter((ls) => ls && ls.dl)
-    .map((ls) => ls.dl);
+    .map((f) => state.linkStates[f.pageUrl]?.dl)
+    .filter((dl): dl is string => !!dl);
 }
 
-function updateLinksText() {
+function updateLinksText(): void {
   const lines = readyLinks();
   const text = lines.join('\n');
-  $('#linksText').value = text;
-  $('#modalLinksText').value = text;
+  $<HTMLTextAreaElement>('#linksText').value = text;
+  $<HTMLTextAreaElement>('#modalLinksText').value = text;
   setText($('#linksCount'), String(lines.length));
   setText($('#viewLinksCount'), String(lines.length));
   setText($('#linksModalCount'), plural(lines.length, 'link'));
@@ -586,19 +635,22 @@ function updateLinksText() {
   $('#viewLinks').hidden = !show || !!state.resolveJob;
 }
 
-function updateResolveProgress() {
+function updateResolveProgress(): void {
   const job = state.resolveJob;
   $('#resolveProgress').hidden = !job;
   $('#linkHint').hidden = !!job;
   if (!job) return;
-  const finished = job.filter((u) => ['done', 'error'].includes(state.linkStates[u]?.state)).length;
+  const finished = job.filter((u) => {
+    const ls = state.linkStates[u]?.state;
+    return ls === 'done' || ls === 'error';
+  }).length;
   const working = job.some((u) => state.linkStates[u]?.state === 'resolving');
   setText($('#resolveText'), working || finished < job.length ? 'Getting direct links…' : 'Finishing…');
   setText($('#resolveCount'), `${finished} of ${job.length}`);
   $('#resolveBar').style.width = ((finished / job.length) * 100).toFixed(1) + '%';
 }
 
-function openLinksModal(failed) {
+function openLinksModal(failed: number): void {
   updateLinksText();
   const n = readyLinks().length;
   setText($('#linksTitle'), n === 1 ? 'Your link is ready' : `${n} links are ready`);
@@ -606,9 +658,9 @@ function openLinksModal(failed) {
   setText($('#linksFailedText'), failed ? (failed === 1
       ? '1 file failed. Hover its "Failed" tag in the file list to see why. Press "Get direct links" again to retry it.'
       : `${failed} files failed. Hover a "Failed" tag in the file list to see why. Press "Get direct links" again to retry them.`) : '');
-  const copy = $('#modalCopyLinks');
+  const copy = $<HTMLButtonElement>('#modalCopyLinks');
   copy.classList.remove('copied');
-  setText(copy.querySelector('.label'), 'Copy all links');
+  setText($('.label', copy), 'Copy all links');
   $('#linksModal').hidden = false;
   copy.focus();
 }
@@ -616,34 +668,35 @@ function closeLinksModal() {
   $('#linksModal').hidden = true;
 }
 
-$('#copyPageLinks').addEventListener('click', async () => {
+$<HTMLButtonElement>('#copyPageLinks').addEventListener('click', async () => {
   const files = selectedFiles();
   await api.copy(files.map((f) => f.pageUrl).join('\n'));
   toast(`Copied ${plural(files.length, 'page link')}. Paste them into JDownloader's LinkGrabber.`, 'ok');
 });
 
-$('#resolveLinks').addEventListener('click', async () => {
+$<HTMLButtonElement>('#resolveLinks').addEventListener('click', async () => {
   // Only look up files that don't already have a link (so "retry" only redoes the failed ones).
   const files = selectedFiles().filter((f) => !state.linkStates[f.pageUrl]?.dl);
-  if (!files.length) return openLinksModal(0);
-  const btn = $('#resolveLinks');
+  if (!files.length) return void openLinksModal(0);
+  const btn = $<HTMLButtonElement>('#resolveLinks');
   btn.classList.add('loading');
-  setText(btn.querySelector('.label'), 'Getting links…');
+  setText($('.label', btn), 'Getting links…');
   $('#cancelResolve').hidden = false;
-  state.resolveJob = files.map((f) => f.pageUrl);
+  const job = files.map((f) => f.pageUrl);
+  state.resolveJob = job;
   for (const f of files) state.linkStates[f.pageUrl] = { state: 'queued' };
   renderFiles();
   updateLinksText();
   updateResolveProgress();
-  let outcome = null;
+  let outcome: ResolveOutcome | null = null;
   try {
-    outcome = await api.resolveLinks(state.resolveJob);
+    outcome = await api.resolveLinks(job);
   } catch (err) {
     toast(cleanErr(err), 'err');
   } finally {
     state.resolveJob = null;
     btn.classList.remove('loading');
-    setText(btn.querySelector('.label'), 'Get direct links');
+    setText($('.label', btn), 'Get direct links');
     $('#cancelResolve').hidden = true;
     renderFiles();
     updateLinksText();
@@ -662,7 +715,7 @@ $('#resolveLinks').addEventListener('click', async () => {
     toast(`Could not get any links (${plural(failed, 'file')} failed). Hover a "Failed" tag in the file list to see why.`, 'err', 9000);
   }
 });
-$('#cancelResolve').addEventListener('click', () => api.cancelLinks());
+$('#cancelResolve').addEventListener('click', () => void api.cancelLinks());
 
 api.onLinkProgress((p) => {
   state.linkStates[p.pageUrl] = p;
@@ -676,30 +729,31 @@ $('#closeLinksX').addEventListener('click', closeLinksModal);
 $('#linksModal').addEventListener('mousedown', (e) => {
   if (e.target === e.currentTarget) closeLinksModal();
 });
-$('#modalCopyLinks').addEventListener('click', async () => {
-  const btn = $('#modalCopyLinks');
-  await api.copy($('#modalLinksText').value);
+let copiedTimer: number | undefined;
+$<HTMLButtonElement>('#modalCopyLinks').addEventListener('click', async () => {
+  const btn = $<HTMLButtonElement>('#modalCopyLinks');
+  await api.copy($<HTMLTextAreaElement>('#modalLinksText').value);
   btn.classList.add('copied');
-  btn.querySelector('i[data-icon]').innerHTML = icon('check');
-  setText(btn.querySelector('.label'), 'Copied!');
-  clearTimeout(btn._t);
-  btn._t = setTimeout(() => {
+  $('i[data-icon]', btn).innerHTML = icon('check');
+  setText($('.label', btn), 'Copied!');
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => {
     btn.classList.remove('copied');
-    btn.querySelector('i[data-icon]').innerHTML = icon('copy');
-    setText(btn.querySelector('.label'), 'Copy all links');
+    $('i[data-icon]', btn).innerHTML = icon('copy');
+    setText($('.label', btn), 'Copy all links');
   }, 2000);
 });
 $('#modalSaveLinks').addEventListener('click', async () => {
-  const p = await api.saveLinks({ text: $('#modalLinksText').value, title: state.page?.title });
+  const p = await api.saveLinks({ text: $<HTMLTextAreaElement>('#modalLinksText').value, title: state.page?.title });
   if (p) toast(`Saved to ${p}`, 'ok');
 });
 
 $('#copyLinks').addEventListener('click', async () => {
-  await api.copy($('#linksText').value);
+  await api.copy($<HTMLTextAreaElement>('#linksText').value);
   toast('Direct links copied to the clipboard.', 'ok');
 });
 $('#saveLinks').addEventListener('click', async () => {
-  const p = await api.saveLinks({ text: $('#linksText').value, title: state.page?.title });
+  const p = await api.saveLinks({ text: $<HTMLTextAreaElement>('#linksText').value, title: state.page?.title });
   if (p) toast(`Saved to ${p}`, 'ok');
 });
 
@@ -707,31 +761,31 @@ $('#saveLinks').addEventListener('click', async () => {
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // chips start on Monday
 
-function toMinutes(hhmm) {
+function toMinutes(hhmm: string): number {
   const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || '');
   return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
 }
 
 // "00:00" -> "12:00 AM" (or "00:00", following the computer's clock format)
-function fmtTime(hhmm) {
+function fmtTime(hhmm: string): string {
   const d = new Date(2000, 0, 1, 0, toMinutes(hhmm));
   return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-function fmtDuration(min) {
+function fmtDuration(min: number): string {
   const h = Math.floor(min / 60);
   const m = min % 60;
   return h && m ? `${h} h ${m} min` : h ? `${h} h` : `${m} min`;
 }
 
-function untilText(ts) {
+function untilText(ts: number | null): string {
   if (!ts) return '';
   const min = Math.max(1, Math.round((ts - Date.now()) / 60000));
   if (min >= 48 * 60) return `in ${Math.round(min / 1440)} days`;
   return `in ${fmtDuration(min)}`;
 }
 
-function daysText(days) {
+function daysText(days: number[]): string {
   const set = new Set(days);
   if (set.size === 7) return 'every day';
   if (set.size === 5 && [1, 2, 3, 4, 5].every((d) => set.has(d))) return 'on weekdays';
@@ -739,27 +793,27 @@ function daysText(days) {
   return 'on ' + WEEK_ORDER.filter((d) => set.has(d)).map((d) => DAY_NAMES[d]).join(', ');
 }
 
-function windowLength(start, end) {
+function windowLength(start: string, end: string): number {
   const a = toMinutes(start);
   const b = toMinutes(end);
   return a === b ? 24 * 60 : (b - a + 24 * 60) % (24 * 60);
 }
 
 // True while queued parts are waiting for the download window.
-function scheduleHeld() {
+function scheduleHeld(): boolean {
   const sc = state.schedule;
   return sc.enabled && !sc.open && !sc.override;
 }
 
-function renderScheduleBar() {
+function renderScheduleBar(): void {
   const sc = state.schedule;
   const bar = $('#scheduleBar');
   bar.hidden = !sc.enabled;
   if (sc.enabled) {
     const range = `${fmtTime(sc.start)} – ${fmtTime(sc.end)}, ${daysText(sc.days)}`;
     const unfinished = state.tasks.some((t) => t.status !== 'done');
-    let head;
-    let sub;
+    let head: string;
+    let sub: string;
     if (sc.open) {
       head = 'Download window is open';
       sub = sc.nextChange ? `Downloads stop at ${fmtTime(sc.end)}, ${untilText(sc.nextChange)}` : `Your schedule: ${range}`;
@@ -774,12 +828,12 @@ function renderScheduleBar() {
     setText($('#scheduleSub'), sub);
     bar.classList.toggle('open', sc.open);
     bar.classList.toggle('override', !sc.open && sc.override);
-    const now = $('#scheduleNow');
+    const now = $<HTMLButtonElement>('#scheduleNow');
     now.hidden = sc.open;
     const label = sc.override ? 'Wait for schedule' : 'Download now';
-    if (now.querySelector('.label').textContent !== label) {
-      now.querySelector('.label').textContent = label;
-      now.querySelector('i[data-icon]').innerHTML = icon(sc.override ? 'moon' : 'play');
+    if ($('.label', now).textContent !== label) {
+      $('.label', now).textContent = label;
+      $('i[data-icon]', now).innerHTML = icon(sc.override ? 'moon' : 'play');
       now.title = sc.override ? 'Pause running downloads until the download window opens' : 'Start the queue now, without waiting for the schedule';
     }
   }
@@ -793,7 +847,7 @@ function renderScheduleBar() {
 
 let savingSettings = false; // a schedule edit isn't a window starting or ending
 
-function applySchedule(sc) {
+function applySchedule(sc: ScheduleState): void {
   const prev = state.schedule;
   state.schedule = sc;
   const unfinished = state.tasks.filter((t) => t.status !== 'done').length;
@@ -806,7 +860,7 @@ function applySchedule(sc) {
   renderDownloads();
 }
 
-$('#scheduleNow').addEventListener('click', async () => {
+$<HTMLButtonElement>('#scheduleNow').addEventListener('click', async () => {
   applySchedule(await api.setScheduleOverride(!state.schedule.override));
 });
 $('#scheduleEdit').addEventListener('click', () => openSettings('schedule'));
@@ -815,56 +869,60 @@ api.onSchedule(applySchedule);
 setInterval(renderScheduleBar, 30000); // keep the "in 3 h 12 min" countdowns fresh
 
 // ---------- settings ----------
-const PANES = {
+type Pane = 'general' | 'downloads' | 'schedule' | 'about';
+const PANES: Record<Pane, [title: string, desc: string]> = {
   general: ['General', 'How the app starts and where files go'],
   downloads: ['Downloads', 'Speed, parallel downloads and power'],
   schedule: ['Schedule', 'Download only at the times you choose'],
   about: ['About', 'Version, updates and help'],
 };
 
-function showPane(name) {
-  document.querySelectorAll('.nav-tab').forEach((b) => {
+function showPane(name: Pane): void {
+  document.querySelectorAll<HTMLElement>('.nav-tab').forEach((b) => {
     const on = b.dataset.pane === name;
     b.classList.toggle('active', on);
-    b.setAttribute('aria-selected', on);
+    b.setAttribute('aria-selected', String(on));
     b.tabIndex = on ? 0 : -1;
   });
-  document.querySelectorAll('.pane').forEach((p) => (p.hidden = p.dataset.pane !== name));
+  document.querySelectorAll<HTMLElement>('.pane').forEach((p) => (p.hidden = p.dataset.pane !== name));
   setText($('#paneTitle'), PANES[name][0]);
   setText($('#paneDesc'), PANES[name][1]);
   $('.settings-panes').scrollTop = 0;
   if (name === 'schedule') renderScheduleForm();
 }
 
-document.querySelectorAll('.nav-tab').forEach((b) => b.addEventListener('click', () => showPane(b.dataset.pane)));
+document.querySelectorAll<HTMLElement>('.nav-tab').forEach((b) => b.addEventListener('click', () => showPane(b.dataset.pane as Pane)));
 $('.settings-tabs').addEventListener('keydown', (e) => {
-  if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
   e.preventDefault();
-  const tabs = [...document.querySelectorAll('.nav-tab')];
-  const i = tabs.indexOf(document.activeElement);
+  const tabs = [...document.querySelectorAll<HTMLElement>('.nav-tab')];
+  const i = tabs.indexOf(document.activeElement as HTMLElement);
   const next = tabs[(i + (e.key === 'ArrowDown' ? 1 : tabs.length - 1)) % tabs.length];
+  if (!next) return;
   next.focus();
-  showPane(next.dataset.pane);
+  showPane(next.dataset.pane as Pane);
 });
 
 // day chips
-let formDays = new Set();
+let formDays = new Set<number>();
 $('#setDays').innerHTML = WEEK_ORDER.map((d) => `<button type="button" class="day" data-day="${d}" aria-pressed="false">${DAY_NAMES[d]}</button>`).join('');
 $('#setDays').addEventListener('click', (e) => {
-  const b = e.target.closest('[data-day]');
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-day]');
   if (!b) return;
   const d = Number(b.dataset.day);
   formDays.has(d) ? formDays.delete(d) : formDays.add(d);
   renderScheduleForm();
 });
-document.querySelectorAll('[data-days]').forEach((b) =>
+/** "1,2,3" from a preset button's data-days -> [1, 2, 3] */
+const presetDays = (b: HTMLElement) => (b.dataset.days || '').split(',').map(Number);
+document.querySelectorAll<HTMLElement>('[data-days]').forEach((b) =>
   b.addEventListener('click', () => {
-    formDays = new Set(b.dataset.days.split(',').map(Number));
+    formDays = new Set(presetDays(b));
     renderScheduleForm();
   })
 );
 
-function renderTimelineTicks() {
+function renderTimelineTicks(): void {
   // Positions are set through the DOM: the page's CSP blocks inline style attributes.
   $('#timelineTicks').replaceChildren(
     ...[0, 6, 12, 18, 24].map((h) => {
@@ -876,26 +934,27 @@ function renderTimelineTicks() {
   );
 }
 
-function renderScheduleForm() {
-  const on = $('#setSchedule').checked;
-  const start = $('#setStart').value || '00:00';
-  const end = $('#setEnd').value || '07:00';
+function renderScheduleForm(): void {
+  const on = $<HTMLInputElement>('#setSchedule').checked;
+  const start = $<HTMLInputElement>('#setStart').value || '00:00';
+  const end = $<HTMLInputElement>('#setEnd').value || '07:00';
   $('#scheduleBody').classList.toggle('off', !on);
-  $('#scheduleBody').querySelectorAll('input, button').forEach((el) => (el.disabled = !on));
+  $('#scheduleBody').querySelectorAll<HTMLInputElement | HTMLButtonElement>('input, button').forEach((el) => (el.disabled = !on));
 
-  document.querySelectorAll('#setDays .day').forEach((b) => {
+  document.querySelectorAll<HTMLElement>('#setDays .day').forEach((b) => {
     const sel = formDays.has(Number(b.dataset.day));
     b.classList.toggle('on', sel);
-    b.setAttribute('aria-pressed', sel);
+    b.setAttribute('aria-pressed', String(sel));
   });
-  const key = [...formDays].sort().join(',');
-  document.querySelectorAll('[data-days]').forEach((b) => b.classList.toggle('on', b.dataset.days.split(',').map(Number).sort().join(',') === key));
+  const byNumber = (x: number, y: number) => x - y;
+  const key = [...formDays].sort(byNumber).join(',');
+  document.querySelectorAll<HTMLElement>('[data-days]').forEach((b) => b.classList.toggle('on', presetDays(b).sort(byNumber).join(',') === key));
 
   // 24-hour bar with the download window filled in
   const a = toMinutes(start);
   const b = toMinutes(end);
   const DAY = 24 * 60;
-  const spans = a === b ? [[0, DAY]] : a < b ? [[a, b]] : [[a, DAY], [0, b]];
+  const spans: [from: number, to: number][] = a === b ? [[0, DAY]] : a < b ? [[a, b]] : [[a, DAY], [0, b]];
   const track = $('#timelineTrack');
   track.querySelectorAll('.timeline-win').forEach((el) => el.remove());
   for (const [x, y] of spans) {
@@ -922,81 +981,85 @@ function renderScheduleForm() {
       : `Downloads run from <strong>${esc(fmtTime(start))}</strong> to <strong>${esc(fmtTime(end))}</strong>${a > b ? ' the next morning' : ''}, ${esc(daysText([...formDays]))}. That's ${esc(fmtDuration(len))} a day.`;
   }
 }
-$('#setSchedule').addEventListener('change', renderScheduleForm);
-$('#setStart').addEventListener('input', renderScheduleForm);
-$('#setEnd').addEventListener('input', renderScheduleForm);
+$<HTMLInputElement>('#setSchedule').addEventListener('change', renderScheduleForm);
+$<HTMLInputElement>('#setStart').addEventListener('input', renderScheduleForm);
+$<HTMLInputElement>('#setEnd').addEventListener('input', renderScheduleForm);
 
-function openSettings(pane = 'general') {
+function openSettings(pane: Pane = 'general'): void {
   const s = state.settings;
-  $('#setMode').value = s.mode;
-  $('#setDir').value = s.downloadDir;
-  $('#setSubfolder').checked = !!s.subfolderPerGame;
-  $('#setConc').value = s.concurrency;
-  $('#setResConc').value = s.resolveConcurrency;
-  $('#setAwake').checked = !!s.preventSleep;
-  $('#setCloseToTray').checked = !!s.closeToTray;
-  $('#setSchedule').checked = !!s.scheduleEnabled;
-  $('#setStart').value = s.scheduleStart;
-  $('#setEnd').value = s.scheduleEnd;
+  if (!s) return;
+  $<HTMLSelectElement>('#setMode').value = s.mode;
+  $<HTMLInputElement>('#setDir').value = s.downloadDir;
+  $<HTMLInputElement>('#setSubfolder').checked = !!s.subfolderPerGame;
+  $<HTMLInputElement>('#setConc').value = String(s.concurrency);
+  $<HTMLInputElement>('#setResConc').value = String(s.resolveConcurrency);
+  $<HTMLInputElement>('#setAwake').checked = !!s.preventSleep;
+  $<HTMLInputElement>('#setCloseToTray').checked = !!s.closeToTray;
+  $<HTMLInputElement>('#setSchedule').checked = !!s.scheduleEnabled;
+  $<HTMLInputElement>('#setStart').value = s.scheduleStart;
+  $<HTMLInputElement>('#setEnd').value = s.scheduleEnd;
   formDays = new Set(s.scheduleDays);
   renderTimelineTicks();
   renderScheduleForm();
   showPane(pane);
   $('#settingsModal').hidden = false;
 }
-function closeSettings() {
+function closeSettings(): void {
   $('#settingsModal').hidden = true;
 }
-function renderSettingsBadges() {
+function renderSettingsBadges(): void {
   $('#navScheduleBadge').hidden = !state.settings?.scheduleEnabled;
-  $('#navAboutDot').hidden = !['ready', 'available'].includes(update.status);
+  $('#navAboutDot').hidden = update.status !== 'ready' && update.status !== 'available';
 }
 $('#openSettings').addEventListener('click', () => openSettings());
-$('#openDebug').addEventListener('click', () => api.openDebug());
-$('#openProject').addEventListener('click', () => api.openExternal('https://github.com/csdgamage/FitGirl-Repacks-Downloader'));
+$('#openDebug').addEventListener('click', () => void api.openDebug());
+$('#openProject').addEventListener('click', () => void api.openExternal('https://github.com/csdgamage/FitGirl-Repacks-Downloader'));
 $('#closeSettings').addEventListener('click', closeSettings);
 $('#closeSettingsX').addEventListener('click', closeSettings);
 $('#settingsModal').addEventListener('mousedown', (e) => {
   if (e.target === e.currentTarget) closeSettings();
 });
-document.querySelectorAll('[data-step]').forEach((b) =>
+document.querySelectorAll<HTMLElement>('[data-step]').forEach((b) =>
   b.addEventListener('click', () => {
-    const input = document.getElementById(b.dataset.target);
+    const input = $<HTMLInputElement>(`#${b.dataset.target}`);
     const v = (parseInt(input.value, 10) || 0) + Number(b.dataset.step);
-    input.value = Math.min(Number(input.max), Math.max(Number(input.min), v));
+    input.value = String(Math.min(Number(input.max), Math.max(Number(input.min), v)));
   })
 );
 $('#setDirBtn').addEventListener('click', async (e) => {
   e.preventDefault();
   const dir = await api.chooseDir();
-  if (dir) $('#setDir').value = dir;
+  if (dir) $<HTMLInputElement>('#setDir').value = dir;
 });
 $('#saveSettings').addEventListener('click', async () => {
-  const scheduleOn = $('#setSchedule').checked;
-  if (scheduleOn && (!formDays.size || !$('#setStart').value || !$('#setEnd').value)) {
+  const scheduleOn = $<HTMLInputElement>('#setSchedule').checked;
+  if (scheduleOn && (!formDays.size || !$<HTMLInputElement>('#setStart').value || !$<HTMLInputElement>('#setEnd').value)) {
     showPane('schedule');
     toast(!formDays.size ? 'Pick at least one day for the schedule.' : 'Set both a start and a stop time.', 'err', 4000);
     return;
   }
   savingSettings = true;
-  state.settings = await api.saveSettings({
-    mode: $('#setMode').value,
-    downloadDir: $('#setDir').value,
-    subfolderPerGame: $('#setSubfolder').checked,
-    concurrency: $('#setConc').value,
-    resolveConcurrency: $('#setResConc').value,
-    preventSleep: $('#setAwake').checked,
-    closeToTray: $('#setCloseToTray').checked,
-    scheduleEnabled: scheduleOn,
-    scheduleStart: $('#setStart').value,
-    scheduleEnd: $('#setEnd').value,
-    scheduleDays: [...formDays],
-  });
-  closeSettings();
-  renderFiles();
-  renderSettingsBadges();
-  applySchedule(await api.getSchedule());
-  savingSettings = false;
+  try {
+    state.settings = await api.saveSettings({
+      mode: $<HTMLSelectElement>('#setMode').value as StartupMode,
+      downloadDir: $<HTMLInputElement>('#setDir').value,
+      subfolderPerGame: $<HTMLInputElement>('#setSubfolder').checked,
+      concurrency: $<HTMLInputElement>('#setConc').value,
+      resolveConcurrency: $<HTMLInputElement>('#setResConc').value,
+      preventSleep: $<HTMLInputElement>('#setAwake').checked,
+      closeToTray: $<HTMLInputElement>('#setCloseToTray').checked,
+      scheduleEnabled: scheduleOn,
+      scheduleStart: $<HTMLInputElement>('#setStart').value,
+      scheduleEnd: $<HTMLInputElement>('#setEnd').value,
+      scheduleDays: [...formDays],
+    });
+    closeSettings();
+    renderFiles();
+    renderSettingsBadges();
+    applySchedule(await api.getSchedule());
+  } finally {
+    savingSettings = false;
+  }
   const sc = state.schedule;
   const msg = !sc.enabled
     ? 'Settings saved.'
@@ -1011,18 +1074,17 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !$('#linksModal').hidden) closeLinksModal();
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
     e.preventDefault();
-    $('#source').focus();
-    $('#source').select();
+    $<HTMLTextAreaElement>('#source').focus();
+    $<HTMLTextAreaElement>('#source').select();
   }
 });
 
 api.onToast((t) => toast(t.text, t.kind, 9000));
 
 // ---------- updates ----------
-// status: dev | idle | checking | latest | downloading | ready | available | error
-let update = { status: 'idle' };
+let update: UpdateState = { status: 'idle', current: '', latest: null, percent: 0, error: null };
 
-function updateStatusText(u) {
+function updateStatusText(u: UpdateState): string {
   switch (u.status) {
     case 'dev': return 'Updates are off when running from source';
     case 'checking': return 'Checking for updates…';
@@ -1035,7 +1097,7 @@ function updateStatusText(u) {
   }
 }
 
-function renderUpdate(u) {
+function renderUpdate(u: UpdateState): void {
   const prev = update.status;
   update = u;
   setText($('#appVersion'), u.current ? `v${u.current}` : '');
@@ -1044,15 +1106,15 @@ function renderUpdate(u) {
   $('#updateStatus').classList.toggle('err', u.status === 'error');
 
   const btn = $('#updateBtn');
-  btn.hidden = !['ready', 'available'].includes(u.status);
+  btn.hidden = u.status !== 'ready' && u.status !== 'available';
   btn.classList.toggle('glow-ok', u.status === 'ready');
-  setText(btn.querySelector('.label'), u.status === 'ready' ? 'Restart to update' : `Update to ${u.latest}`);
+  setText($('.label', btn), u.status === 'ready' ? 'Restart to update' : `Update to ${u.latest}`);
   btn.title = u.status === 'ready' ? `Install version ${u.latest} now` : 'Open the download page';
 
-  const check = $('#checkUpdates');
+  const check = $<HTMLButtonElement>('#checkUpdates');
   check.disabled = u.status === 'dev' || u.status === 'downloading';
   check.classList.toggle('loading', u.status === 'checking');
-  setText(check.querySelector('.label'), u.status === 'ready' ? 'Restart now' : u.status === 'available' ? 'Download' : 'Check now');
+  setText($('.label', check), u.status === 'ready' ? 'Restart now' : u.status === 'available' ? 'Download' : 'Check now');
 
   renderSettingsBadges();
   if (u.status !== prev) {
@@ -1061,20 +1123,20 @@ function renderUpdate(u) {
   }
 }
 
-function installUpdate() {
-  const busy = state.tasks.some((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+function installUpdate(): void {
+  const busy = state.tasks.some((t) => t.status === 'downloading' || t.status === 'resolving' || t.status === 'queued');
   if (busy && !confirm('Restarting pauses your downloads. They continue from where they stopped after the update. Restart now?')) return;
-  api.installUpdate();
+  void api.installUpdate();
 }
 
-function updateAction() {
+function updateAction(): void {
   if (update.status === 'ready') return installUpdate();
-  if (update.status === 'available') return api.openReleasePage();
+  if (update.status === 'available') void api.openReleasePage();
 }
 
 $('#updateBtn').addEventListener('click', updateAction);
-$('#checkUpdates').addEventListener('click', async () => {
-  if (['ready', 'available'].includes(update.status)) return updateAction();
+$<HTMLButtonElement>('#checkUpdates').addEventListener('click', async () => {
+  if (update.status === 'ready' || update.status === 'available') return updateAction();
   const u = await api.checkForUpdates();
   if (u.status === 'latest') toast("You're on the latest version.", 'ok', 3000);
 });
@@ -1093,7 +1155,7 @@ api.onUpdateState(renderUpdate);
   state.view = state.tasks.length ? 'downloads' : 'files';
   setMode(state.settings.mode === 'links' ? 'links' : 'download');
   if (state.settings.mode === 'ask') $('#modeModal').hidden = false;
-  else $('#source').focus();
+  else $<HTMLTextAreaElement>('#source').focus();
   if (state.tasks.some((t) => t.status === 'paused')) {
     toast('Unfinished downloads from last time are paused. Press "Resume all" to continue.', 'info', 8000);
   }
