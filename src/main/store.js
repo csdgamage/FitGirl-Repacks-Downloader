@@ -29,6 +29,8 @@ const DEFAULT_SETTINGS = {
   concurrency: 3,
   resolveConcurrency: 2,
   subfolderPerGame: true,
+  closeToTray: true, // the close button hides the window to the tray; quit from the tray menu
+  trayHintShown: false, // the "still running in the tray" notice was shown once
   preventSleep: false, // keep the computer awake while downloads run or wait for the schedule
   scheduleEnabled: false,
   scheduleStart: '00:00',
@@ -54,6 +56,7 @@ function saveSettings(patch) {
   next.resolveConcurrency = clampInt(next.resolveConcurrency, 1, 4, 2);
   next.subfolderPerGame = !!next.subfolderPerGame;
   next.preventSleep = !!next.preventSleep;
+  next.closeToTray = !!next.closeToTray;
   next.scheduleEnabled = !!next.scheduleEnabled;
   next.scheduleStart = cleanTime(next.scheduleStart, DEFAULT_SETTINGS.scheduleStart);
   next.scheduleEnd = cleanTime(next.scheduleEnd, DEFAULT_SETTINGS.scheduleEnd);

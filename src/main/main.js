@@ -1,6 +1,8 @@
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification, powerSaveBlocker } = require('electron');
+const {
+  app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification, powerSaveBlocker, powerMonitor, Tray, Menu, nativeImage,
+} = require('electron');
 const store = require('./store');
 const { scrape } = require('./scraper');
 const { Resolver } = require('./resolver');
@@ -18,6 +20,8 @@ let resolver = null;
 let manager = null;
 let linkJob = null; // current "links only" resolve job
 let updater = null;
+let tray = null;
+let quitting = false; // true once the user really quits: closing the window then ends the app
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -45,6 +49,133 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+
+  // Closing the window hides it to the tray; downloads keep going. Quit from the tray menu.
+  win.on('close', (e) => {
+    if (quitting || !tray || !store.getSettings().closeToTray) return;
+    e.preventDefault();
+    win.hide();
+    if (process.platform === 'darwin') app.dock?.hide();
+    tellAboutTrayOnce();
+  });
+  win.on('session-end', () => (quitting = true)); // Windows is logging off or shutting down
+}
+
+function showWindow() {
+  if (!win || win.isDestroyed()) return createWindow();
+  if (process.platform === 'darwin') app.dock?.show();
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+function quitApp() {
+  quitting = true;
+  app.quit();
+}
+
+function tellAboutTrayOnce() {
+  if (store.getSettings().trayHintShown) return;
+  store.saveSettings({ trayHintShown: true });
+  if (!Notification.isSupported()) return;
+  const where = process.platform === 'darwin' ? 'menu bar' : 'tray';
+  const n = new Notification({
+    title: 'FR Downloader is still running',
+    body: `Downloads continue in the background. To quit, use the FR Downloader icon in the ${where}.`,
+  });
+  n.on('click', showWindow);
+  n.show();
+}
+
+// ---------- tray ----------
+function trayImage() {
+  const dir = path.join(__dirname, '..', 'assets');
+  if (process.platform === 'darwin') {
+    const img = nativeImage.createFromPath(path.join(dir, 'trayTemplate.png')); // picks up @2x itself
+    img.setTemplateImage(true);
+    return img;
+  }
+  if (process.platform === 'win32') {
+    const img = nativeImage.createFromPath(path.join(dir, 'tray-16.png'));
+    img.addRepresentation({ scaleFactor: 2, buffer: fs.readFileSync(path.join(dir, 'tray-32.png')) });
+    return img;
+  }
+  return nativeImage.createFromPath(path.join(dir, 'tray-32.png')); // the Linux panel scales it
+}
+
+// One line about the queue, for the tray's tooltip and menu.
+function queueStatus() {
+  const tasks = manager.tasks;
+  const live = tasks.filter((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+  if (!live.length) {
+    if (tasks.length && tasks.every((t) => t.status === 'done')) return { text: 'All downloads finished', live };
+    const paused = tasks.filter((t) => t.status === 'paused').length;
+    return { text: paused ? `${paused} paused` : 'No active downloads', live };
+  }
+  const sc = manager.scheduleState();
+  if (!manager.canRun()) {
+    const at = new Date(sc.nextChange || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return { text: `${live.length} waiting for the schedule (${at})`, live };
+  }
+  const known = tasks.filter((t) => t.total);
+  const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
+  const total = live.reduce((a, t) => a + (t.total || Math.max(avg, t.received || 0)), 0);
+  const got = live.reduce((a, t) => a + (t.received || 0), 0);
+  const speed = tasks.reduce((a, t) => a + (t.status === 'downloading' ? t.speed || 0 : 0), 0);
+  const pct = total ? Math.floor((got / total) * 100) : 0;
+  return { text: `Downloading ${live.length} ${live.length === 1 ? 'file' : 'files'}: ${pct}%, ${formatSpeed(speed)}`, live };
+}
+
+function formatSpeed(n) {
+  const u = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n.toFixed(i >= 2 ? 1 : 0)} ${u[i]}`;
+}
+
+let trayMenuKey = '';
+let trayTimer = null;
+function updateTray() {
+  if (!tray || trayTimer) return;
+  // Rebuilding a tray menu is slow on some Linux desktops: at most once every 2 seconds.
+  trayTimer = setTimeout(() => {
+    trayTimer = null;
+    if (!tray || tray.isDestroyed()) return;
+    const { text, live } = queueStatus();
+    tray.setToolTip(`FR Downloader\n${text}`);
+    const canPause = live.length > 0;
+    const canResume = manager.tasks.some((t) => ['paused', 'error'].includes(t.status));
+    const key = [text, canPause, canResume].join('|');
+    if (key === trayMenuKey) return;
+    trayMenuKey = key;
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: 'Open FR Downloader', click: showWindow },
+        { type: 'separator' },
+        { label: text, enabled: false },
+        { label: 'Pause all', enabled: canPause, click: () => manager.bulk('pauseAll') },
+        { label: 'Resume all', enabled: canResume, click: () => manager.bulk('resumeAll') },
+        { type: 'separator' },
+        { label: 'Quit FR Downloader', click: quitApp },
+      ])
+    );
+  }, trayMenuKey ? 2000 : 0);
+}
+
+function createTray() {
+  try {
+    tray = new Tray(trayImage());
+  } catch {
+    tray = null; // no tray on this desktop: closing the window quits as before
+    return;
+  }
+  tray.setToolTip('FR Downloader');
+  // Windows and most Linux panels: a left click opens the window. (macOS opens the menu.)
+  if (process.platform !== 'darwin') tray.on('click', showWindow);
+  updateTray();
 }
 
 function setupSession() {
@@ -79,10 +210,12 @@ function setupSession() {
   });
   manager.on('update', notifyWhenAllDone());
   manager.on('update', keepAwake);
+  manager.on('update', updateTray);
   manager.on('schedule', (state) => {
     send('schedule:update', state);
     updateProgressBar();
     keepAwake();
+    updateTray();
   });
 }
 
@@ -119,10 +252,12 @@ function notifyWhenAllDone() {
     const busy = manager.tasks.some((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
     if (wasBusy && !busy && manager.tasks.length && Notification.isSupported()) {
       const failed = manager.tasks.filter((t) => t.status === 'error').length;
-      new Notification({
+      const n = new Notification({
         title: 'FR Downloader',
         body: failed ? `Downloads finished, ${failed} failed.` : 'All downloads finished.',
-      }).show();
+      });
+      n.on('click', showWindow);
+      n.show();
     }
     wasBusy = busy;
   };
@@ -228,29 +363,29 @@ function registerIpc() {
 }
 
 // ---------- lifecycle ----------
-app.on('second-instance', () => {
-  if (win) {
-    if (win.isMinimized()) win.restore();
-    win.focus();
-  }
-});
+// Opening the app again brings back the window, also when it is hidden in the tray
+// (the only way back on desktops that show no tray icons).
+app.on('second-instance', showWindow);
 
 app.whenReady().then(() => {
   setupSession();
   updater = setupUpdater({ send });
   registerIpc();
   createWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
+  createTray();
+  app.on('activate', showWindow); // macOS: clicking the Dock icon
+  // Shutting down or restarting the computer: quit properly instead of hiding to the tray.
+  powerMonitor.on('shutdown', quitApp);
 });
 
-let quitting = false;
+let shutDown = false;
 app.on('before-quit', async (e) => {
-  if (quitting || !manager) return;
+  quitting = true; // from here on, closing the window really closes it
+  if (shutDown || !manager) return;
   e.preventDefault();
-  quitting = true;
+  shutDown = true;
   await manager.shutdown(); // keep .part files so downloads resume next launch
+  if (tray && !tray.isDestroyed()) tray.destroy();
   app.quit();
 });
 

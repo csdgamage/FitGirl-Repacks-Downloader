@@ -934,6 +934,7 @@ function openSettings(pane = 'general') {
   $('#setConc').value = s.concurrency;
   $('#setResConc').value = s.resolveConcurrency;
   $('#setAwake').checked = !!s.preventSleep;
+  $('#setCloseToTray').checked = !!s.closeToTray;
   $('#setSchedule').checked = !!s.scheduleEnabled;
   $('#setStart').value = s.scheduleStart;
   $('#setEnd').value = s.scheduleEnd;
@@ -985,6 +986,7 @@ $('#saveSettings').addEventListener('click', async () => {
     concurrency: $('#setConc').value,
     resolveConcurrency: $('#setResConc').value,
     preventSleep: $('#setAwake').checked,
+    closeToTray: $('#setCloseToTray').checked,
     scheduleEnabled: scheduleOn,
     scheduleStart: $('#setStart').value,
     scheduleEnd: $('#setEnd').value,
@@ -1081,6 +1083,9 @@ api.onUpdateState(renderUpdate);
 // ---------- boot ----------
 (async () => {
   hydrateIcons();
+  if (api.platform === 'darwin') {
+    $('#trayDesc').textContent = 'The close button hides the app to the menu bar and downloads keep going. Quit from the menu bar icon.';
+  }
   state.settings = await api.getSettings();
   state.tasks = await api.listDownloads();
   state.schedule = await api.getSchedule();

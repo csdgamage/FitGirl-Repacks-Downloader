@@ -7,6 +7,8 @@
 //   build/icon.ico          Windows (16-256 px)
 //   build/icons/NxN.png     Linux (16-1024 px)
 //   src/assets/icon.png     256 px window icon used at runtime
+//   src/assets/tray-16.png, tray-32.png              tray icon (Windows, Linux)
+//   src/assets/trayTemplate.png, trayTemplate@2x.png  menu bar icon (macOS, black glyph only)
 //
 // Runs inside Electron so Chromium can render the SVG; no other tools needed.
 
@@ -60,6 +62,17 @@ function iconSvg(inset) {
       <polygon points="12.65,1.5 6.15,9.3 12,9.3 11.35,14.5 17.85,6.7 12,6.7" fill="#ffffff" stroke="#ffffff" stroke-width="0.6" stroke-linejoin="round"/>
       <path d="M3.5 14.5v3.5a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3.5" fill="none" stroke="#ffffff" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
     </g>
+  </g>
+</svg>`;
+}
+
+// macOS menu bar icon: the glyph alone in black; macOS recolours "Template" images for light/dark bars.
+function trayTemplateSvg() {
+  const s = 1024 / 24;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <g transform="translate(0 ${(1.25 * s).toFixed(2)}) scale(${s.toFixed(4)})">
+    <polygon points="12.65,1.5 6.15,9.3 12,9.3 11.35,14.5 17.85,6.7 12,6.7" fill="#000" stroke="#000" stroke-width="0.6" stroke-linejoin="round"/>
+    <path d="M3.5 14.5v3.5a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-3.5" fill="none" stroke="#000" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
   </g>
 </svg>`;
 }
@@ -154,6 +167,8 @@ app.whenReady().then(async () => {
 
     const mac = await render(macSvg);
     const full = await render(fullSvg);
+    const tile = await render(iconSvg(0)); // tray: no margin, so it isn't tiny in the tray
+    const glyph = await render(trayTemplateSvg());
 
     fs.writeFileSync(path.join(BUILD, 'icon.png'), png(mac, 1024));
     fs.writeFileSync(path.join(BUILD, 'icon.icns'), icns(mac));
@@ -162,6 +177,10 @@ app.whenReady().then(async () => {
       fs.writeFileSync(path.join(BUILD, 'icons', `${n}x${n}.png`), png(full, n));
     }
     fs.writeFileSync(path.join(ROOT, 'src', 'assets', 'icon.png'), png(full, 256));
+    fs.writeFileSync(path.join(ROOT, 'src', 'assets', 'tray-16.png'), png(tile, 16));
+    fs.writeFileSync(path.join(ROOT, 'src', 'assets', 'tray-32.png'), png(tile, 32));
+    fs.writeFileSync(path.join(ROOT, 'src', 'assets', 'trayTemplate.png'), png(glyph, 16));
+    fs.writeFileSync(path.join(ROOT, 'src', 'assets', 'trayTemplate@2x.png'), png(glyph, 32));
     console.log('Icons written to build/ and src/assets/');
   } catch (err) {
     console.error(err);
