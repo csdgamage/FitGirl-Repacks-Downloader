@@ -7,6 +7,7 @@ const { EventEmitter } = require('events');
 const { Readable, Transform } = require('stream');
 const { pipeline } = require('stream/promises');
 const store = require('./store');
+const schedule = require('./schedule');
 
 const ACTIVE = new Set(['resolving', 'downloading']);
 const MAX_ATTEMPTS = 5;
@@ -47,6 +48,8 @@ class DownloadManager extends EventEmitter {
     this.getSettings = getSettings;
     this.resolveGate = new Semaphore(getSettings().resolveConcurrency);
     this.tasks = [];
+    this.override = false; // "Download now": ignore the schedule until the next window opens
+    this.windowOpen = schedule.isOpen(getSettings());
     this.load();
     this.ticker = setInterval(() => this.tick(), 1000);
   }
@@ -75,6 +78,59 @@ class DownloadManager extends EventEmitter {
       this._saveTimer = null;
       this.save();
     }, 1500);
+  }
+
+  // ---------- schedule ----------
+  scheduleState() {
+    const s = this.getSettings();
+    return {
+      enabled: !!s.scheduleEnabled,
+      open: this.windowOpen,
+      override: this.override,
+      start: s.scheduleStart,
+      end: s.scheduleEnd,
+      days: s.scheduleDays,
+      nextChange: schedule.nextChange(s),
+    };
+  }
+
+  canRun() {
+    return this.override || this.windowOpen;
+  }
+
+  setOverride(on) {
+    this.override = !!on && this.getSettings().scheduleEnabled;
+    this.emit('schedule', this.scheduleState());
+    this.checkSchedule();
+    this.changed();
+    return this.scheduleState();
+  }
+
+  // Called every second and after the settings change.
+  checkSchedule(force = false) {
+    const s = this.getSettings();
+    const open = schedule.isOpen(s);
+    if (!s.scheduleEnabled) this.override = false;
+    const changed = open !== this.windowOpen;
+    if (changed || force) {
+      this.windowOpen = open;
+      if (changed && open) this.override = false; // the schedule takes over again
+      this.emit('schedule', this.scheduleState());
+    }
+    if (this.canRun()) {
+      this.pump();
+      return;
+    }
+    // Outside the window: stop running parts. They go back to the queue and continue from
+    // where they stopped (the .part file is kept) when the window opens again.
+    let held = false;
+    for (const t of this.tasks) {
+      if (ACTIVE.has(t.status) && !t._stop) {
+        this.stop(t, 'schedule');
+        held = true;
+      }
+    }
+    if (held) this.changed();
   }
 
   // ---------- public API ----------
@@ -202,11 +258,13 @@ class DownloadManager extends EventEmitter {
         any = true;
       }
     }
+    this.checkSchedule();
     if (this.tasks.some((t) => t.status === 'queued' && t.retryAt)) this.pump();
     if (any) this.emit('update');
   }
 
   pump() {
+    if (!this.canRun()) return;
     const limit = this.getSettings().concurrency;
     let active = this.tasks.filter((t) => ACTIVE.has(t.status)).length;
     const now = Date.now();
@@ -247,6 +305,8 @@ class DownloadManager extends EventEmitter {
       t.speed = 0;
       if (t._stop === 'pause') {
         if (t.status !== 'queued') t.status = 'paused'; // user may already have pressed Resume
+      } else if (t._stop === 'schedule') {
+        if (t.status !== 'paused') t.status = 'queued'; // waits for the next download window
       } else if (t._stop === 'remove') {
         // already removed from the list
       } else {

@@ -24,7 +24,8 @@
 
     <div class="topbar-end">
       <button id="updateBtn" class="btn sm update-btn" hidden><i data-icon="arrowUp"></i><span class="label">Update</span></button>
-      <button id="openSettings" class="btn ghost icon-only" title="Settings" aria-label="Settings"><i data-icon="sliders"></i></button>
+      <button id="scheduleChip" class="schedule-chip" title="Download schedule" hidden><i data-icon="moon"></i><span id="scheduleChipText"></span></button>
+      <button id="openSettings" class="btn ghost settings-btn" title="Settings" aria-label="Settings"><i data-icon="gear"></i><span class="label">Settings</span></button>
     </div>
   </header>
 
@@ -151,6 +152,18 @@
           </div>
         </div>
 
+        <div id="scheduleBar" class="schedule-bar" hidden>
+          <span class="schedule-bar-icon"><i data-icon="moon"></i></span>
+          <div class="schedule-bar-text">
+            <strong id="scheduleHead"></strong>
+            <span id="scheduleSub"></span>
+          </div>
+          <div class="row gap-8">
+            <button id="scheduleNow" class="btn secondary sm"><i data-icon="play"></i><span class="label">Download now</span></button>
+            <button id="scheduleEdit" class="btn ghost sm"><i data-icon="gear"></i>Edit</button>
+          </div>
+        </div>
+
         <div id="dlStats" class="stats" hidden>
           <div class="stat">
             <span class="stat-icon speed"><i data-icon="gauge"></i></span>
@@ -231,68 +244,165 @@
 
   <!-- settings -->
   <div id="settingsModal" class="modal" hidden>
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-      <div class="dialog-head between">
-        <h2 id="settingsTitle">Settings</h2>
-        <button id="closeSettingsX" class="btn ghost icon-only" aria-label="Close"><i data-icon="x"></i></button>
-      </div>
-
-      <div class="settings">
-        <div class="setting">
-          <div class="setting-text"><span class="setting-title">On startup</span><span class="setting-desc">What the app does when it opens</span></div>
-          <select id="setMode">
-            <option value="ask">Ask every time</option>
-            <option value="download">Download with this app</option>
-            <option value="links">Just get the links</option>
-          </select>
+    <div class="dialog settings-dialog" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <aside class="settings-nav">
+        <div class="settings-nav-head">
+          <span class="settings-nav-icon"><i data-icon="gear"></i></span>
+          <h2 id="settingsTitle">Settings</h2>
         </div>
+        <div class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Settings sections">
+          <button class="nav-tab" role="tab" data-pane="general" id="navGeneral" aria-controls="paneGeneral"><i data-icon="sliders"></i><span>General</span></button>
+          <button class="nav-tab" role="tab" data-pane="downloads" id="navDownloads" aria-controls="paneDownloads"><i data-icon="download"></i><span>Downloads</span></button>
+          <button class="nav-tab" role="tab" data-pane="schedule" id="navSchedule" aria-controls="paneSchedule"><i data-icon="moon"></i><span>Schedule</span><span id="navScheduleBadge" class="nav-badge" hidden>On</span></button>
+          <button class="nav-tab" role="tab" data-pane="about" id="navAbout" aria-controls="paneAbout"><i data-icon="info"></i><span>About</span><span id="navAboutDot" class="nav-dot" hidden></span></button>
+        </div>
+        <span id="navVersion" class="settings-nav-foot"></span>
+      </aside>
 
-        <div class="setting column">
-          <div class="setting-text"><span class="setting-title">Download folder</span><span class="setting-desc">Where finished files are saved</span></div>
-          <div class="row gap-8">
-            <input id="setDir" type="text" readonly />
-            <button id="setDirBtn" class="btn secondary"><i data-icon="folder"></i>Browse</button>
+      <section class="settings-main">
+        <header class="settings-main-head">
+          <div>
+            <h3 id="paneTitle"></h3>
+            <p id="paneDesc" class="muted"></p>
+          </div>
+          <button id="closeSettingsX" class="btn ghost icon-only" aria-label="Close"><i data-icon="x"></i></button>
+        </header>
+
+        <div class="settings-panes">
+          <!-- general -->
+          <div id="paneGeneral" class="pane" role="tabpanel" data-pane="general" aria-labelledby="navGeneral">
+            <div class="settings">
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">On startup</span><span class="setting-desc">What the app does when it opens</span></div>
+                <select id="setMode">
+                  <option value="ask">Ask every time</option>
+                  <option value="download">Download with this app</option>
+                  <option value="links">Just get the links</option>
+                </select>
+              </div>
+            </div>
+
+            <h4 class="settings-group">Saving files</h4>
+            <div class="settings">
+              <div class="setting column">
+                <div class="setting-text"><span class="setting-title">Download folder</span><span class="setting-desc">Where finished files are saved</span></div>
+                <div class="row gap-8">
+                  <input id="setDir" type="text" readonly />
+                  <button id="setDirBtn" class="btn secondary"><i data-icon="folder"></i>Browse</button>
+                </div>
+              </div>
+              <label class="setting clickable">
+                <div class="setting-text"><span class="setting-title">Folder per game</span><span class="setting-desc">Put each game's files in its own folder</span></div>
+                <input type="checkbox" id="setSubfolder" class="switch" />
+              </label>
+            </div>
+          </div>
+
+          <!-- downloads -->
+          <div id="paneDownloads" class="pane" role="tabpanel" data-pane="downloads" aria-labelledby="navDownloads">
+            <div class="settings">
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Downloads at once</span><span class="setting-desc">1 to 8 files in parallel</span></div>
+                <div class="stepper">
+                  <button data-step="-1" data-target="setConc" aria-label="Less">−</button>
+                  <input id="setConc" type="number" min="1" max="8" />
+                  <button data-step="1" data-target="setConc" aria-label="More">+</button>
+                </div>
+              </div>
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Link lookups at once</span><span class="setting-desc">Higher is faster but may hit the hoster's rate limit</span></div>
+                <div class="stepper">
+                  <button data-step="-1" data-target="setResConc" aria-label="Less">−</button>
+                  <input id="setResConc" type="number" min="1" max="4" />
+                  <button data-step="1" data-target="setResConc" aria-label="More">+</button>
+                </div>
+              </div>
+            </div>
+
+            <h4 class="settings-group">Power</h4>
+            <div class="settings">
+              <label class="setting clickable">
+                <div class="setting-text"><span class="setting-title">Keep the computer awake</span><span class="setting-desc">Don't let the computer sleep while downloads run or wait for their start time. The screen can still turn off.</span></div>
+                <input type="checkbox" id="setAwake" class="switch" />
+              </label>
+            </div>
+          </div>
+
+          <!-- schedule -->
+          <div id="paneSchedule" class="pane" role="tabpanel" data-pane="schedule" aria-labelledby="navSchedule">
+            <div class="settings">
+              <label class="setting clickable">
+                <div class="setting-text"><span class="setting-title">Download on a schedule</span><span class="setting-desc">Only download during the hours below, for example when your data is free at night</span></div>
+                <input type="checkbox" id="setSchedule" class="switch" />
+              </label>
+            </div>
+
+            <div id="scheduleBody" class="schedule-body">
+              <div class="time-range">
+                <label class="time-field">
+                  <span class="time-label"><i data-icon="play"></i>Start at</span>
+                  <input id="setStart" type="time" required />
+                </label>
+                <span class="time-arrow"><i data-icon="chevron"></i></span>
+                <label class="time-field">
+                  <span class="time-label"><i data-icon="pause"></i>Stop at</span>
+                  <input id="setEnd" type="time" required />
+                </label>
+              </div>
+
+              <div class="timeline" aria-hidden="true">
+                <div id="timelineTrack" class="timeline-track"><span id="timelineNow" class="timeline-now"></span></div>
+                <div id="timelineTicks" class="timeline-ticks"></div>
+              </div>
+
+              <div class="days-row">
+                <span class="time-label">Days</span>
+                <div id="setDays" class="days" role="group" aria-label="Days"></div>
+                <div class="days-presets">
+                  <button type="button" data-days="0,1,2,3,4,5,6">Every day</button>
+                  <button type="button" data-days="1,2,3,4,5">Weekdays</button>
+                  <button type="button" data-days="0,6">Weekends</button>
+                </div>
+              </div>
+
+              <p id="scheduleSummary" class="schedule-summary"></p>
+            </div>
+
+            <p class="fine schedule-note"><i data-icon="info"></i><span>Times use your computer's clock. Outside these hours new downloads wait in the queue, and running ones pause and continue from where they stopped when the next window starts. Press <strong>Download now</strong> in Downloads to skip the wait once.</span></p>
+          </div>
+
+          <!-- about -->
+          <div id="paneAbout" class="pane" role="tabpanel" data-pane="about" aria-labelledby="navAbout">
+            <div class="about-card">
+              <span class="logo lg"><i data-icon="logo"></i></span>
+              <div>
+                <strong>FR Downloader <span id="appVersion" class="version-tag"></span></strong>
+                <span class="muted">Free, open source repack link grabber and downloader</span>
+              </div>
+            </div>
+
+            <div class="settings">
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Updates</span><span id="updateStatus" class="setting-desc">New versions install by themselves</span></div>
+                <button id="checkUpdates" class="btn secondary"><span class="spinner" aria-hidden="true"></span><i data-icon="retry"></i><span class="label">Check now</span></button>
+              </div>
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Troubleshooting</span><span class="setting-desc">Screenshots and logs from failed link lookups</span></div>
+                <button id="openDebug" class="btn secondary"><i data-icon="wrench"></i>Open folder</button>
+              </div>
+              <div class="setting">
+                <div class="setting-text"><span class="setting-title">Project page</span><span class="setting-desc">Source code, help and bug reports on GitHub</span></div>
+                <button id="openProject" class="btn secondary"><i data-icon="external"></i>Open</button>
+              </div>
+            </div>
           </div>
         </div>
 
-        <label class="setting clickable">
-          <div class="setting-text"><span class="setting-title">Folder per game</span><span class="setting-desc">Put each game's files in its own folder</span></div>
-          <input type="checkbox" id="setSubfolder" class="switch" />
-        </label>
-
-        <div class="setting">
-          <div class="setting-text"><span class="setting-title">Downloads at once</span><span class="setting-desc">1 to 8 files in parallel</span></div>
-          <div class="stepper">
-            <button data-step="-1" data-target="setConc" aria-label="Less">−</button>
-            <input id="setConc" type="number" min="1" max="8" />
-            <button data-step="1" data-target="setConc" aria-label="More">+</button>
-          </div>
-        </div>
-
-        <div class="setting">
-          <div class="setting-text"><span class="setting-title">Link lookups at once</span><span class="setting-desc">Higher is faster but may hit the hoster's rate limit</span></div>
-          <div class="stepper">
-            <button data-step="-1" data-target="setResConc" aria-label="Less">−</button>
-            <input id="setResConc" type="number" min="1" max="4" />
-            <button data-step="1" data-target="setResConc" aria-label="More">+</button>
-          </div>
-        </div>
-
-        <div class="setting">
-          <div class="setting-text"><span class="setting-title">Updates <span id="appVersion" class="version-tag"></span></span><span id="updateStatus" class="setting-desc">New versions install by themselves</span></div>
-          <button id="checkUpdates" class="btn secondary"><span class="spinner" aria-hidden="true"></span><i data-icon="retry"></i><span class="label">Check now</span></button>
-        </div>
-
-        <div class="setting">
-          <div class="setting-text"><span class="setting-title">Troubleshooting</span><span class="setting-desc">Screenshots and logs from failed link lookups</span></div>
-          <button id="openDebug" class="btn secondary"><i data-icon="wrench"></i>Open folder</button>
-        </div>
-      </div>
-
-      <div class="dialog-foot">
-        <button id="closeSettings" class="btn ghost">Cancel</button>
-        <button id="saveSettings" class="btn primary">Save changes</button>
-      </div>
+        <footer class="dialog-foot settings-foot">
+          <button id="closeSettings" class="btn ghost">Cancel</button>
+          <button id="saveSettings" class="btn primary">Save changes</button>
+        </footer>
+      </section>
     </div>
   </div>
 

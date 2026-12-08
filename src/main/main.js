@@ -1,6 +1,6 @@
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, session, Notification, powerSaveBlocker } = require('electron');
 const store = require('./store');
 const { scrape } = require('./scraper');
 const { Resolver } = require('./resolver');
@@ -78,6 +78,27 @@ function setupSession() {
     }, 250);
   });
   manager.on('update', notifyWhenAllDone());
+  manager.on('update', keepAwake);
+  manager.on('schedule', (state) => {
+    send('schedule:update', state);
+    updateProgressBar();
+    keepAwake();
+  });
+}
+
+// "Keep the computer awake": block system sleep (the screen may still turn off) while parts are
+// downloading or waiting in the queue, including the wait for the schedule's start time.
+let sleepBlocker = null;
+function keepAwake() {
+  const want =
+    store.getSettings().preventSleep &&
+    manager.tasks.some((t) => ['downloading', 'resolving', 'queued'].includes(t.status));
+  const on = sleepBlocker !== null && powerSaveBlocker.isStarted(sleepBlocker);
+  if (want && !on) sleepBlocker = powerSaveBlocker.start('prevent-app-suspension');
+  if (!want && on) {
+    powerSaveBlocker.stop(sleepBlocker);
+    sleepBlocker = null;
+  }
 }
 
 function updateProgressBar() {
@@ -118,9 +139,13 @@ function registerIpc() {
   ipcMain.handle('settings:get', () => store.getSettings());
   ipcMain.handle('settings:save', (_e, patch) => {
     const s = store.saveSettings(patch || {});
-    manager.pump();
+    manager.checkSchedule(true);
+    keepAwake();
     return s;
   });
+
+  ipcMain.handle('schedule:get', () => manager.scheduleState());
+  ipcMain.handle('schedule:override', (_e, on) => manager.setOverride(on));
 
   ipcMain.handle('dialog:chooseDir', async () => {
     const r = await dialog.showOpenDialog(win, {

@@ -11,6 +11,7 @@ const state = {
   tasks: [],
   resolveJob: null, // pageUrls of the running "get direct links" job
   view: 'files', // 'files' | 'downloads'
+  schedule: { enabled: false, open: true, override: false }, // from the main process
 };
 
 // ---------- icons (stroke icons, 24px grid) ----------
@@ -46,6 +47,9 @@ const ICONS = {
   drive: '<line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   arrowUp: '<circle cx="12" cy="12" r="10"/><polyline points="16 12 12 8 8 12"/><line x1="12" y1="16" x2="12" y2="8"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  moon: '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>',
+  external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
   inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
 };
 
@@ -388,7 +392,8 @@ $('#startDownload').addEventListener('click', async () => {
   const files = selectedFiles();
   if (!files.length) return;
   const { added, dir } = await api.addDownloads({ title: state.page.sourceUrl ? state.page.title : '', files });
-  toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}` : 'Those files are already in the queue.', added ? 'ok' : 'info');
+  const later = scheduleHeld() ? ` They start at ${fmtTime(state.schedule.start)}.` : '';
+  toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}.${later}` : 'Those files are already in the queue.', added ? 'ok' : 'info', later ? 8000 : 5000);
   setView('downloads');
 });
 
@@ -452,11 +457,13 @@ function buildRow(t) {
 
 function updateRow(el, t) {
   const r = el._;
-  if (el._status !== t.status) {
-    el._status = t.status;
+  const held = t.status === 'queued' && scheduleHeld();
+  const key = held ? 'scheduled' : t.status;
+  if (el._status !== key) {
+    el._status = key;
     el.dataset.status = t.status;
-    r.icon.innerHTML = icon(STATUS_ICON[t.status] || 'file');
-    const [label, cls] = STATUS[t.status] || [t.status, ''];
+    r.icon.innerHTML = icon(held ? 'moon' : STATUS_ICON[t.status] || 'file');
+    const [label, cls] = held ? ['Scheduled', 'sched'] : STATUS[t.status] || [t.status, ''];
     r.pill.className = `pill ${cls}`;
     r.pill.textContent = label;
     r.actions.innerHTML = actionsFor(t);
@@ -470,6 +477,8 @@ function updateRow(el, t) {
   if (t.status === 'downloading') {
     speed = `${bytes(t.speed)}/s`;
     left = t.total && t.speed ? `${eta((t.total - t.received) / t.speed)} left` : '';
+  } else if (held) {
+    left = `at ${fmtTime(state.schedule.start)}`;
   } else if (t.status === 'queued' && t.error) {
     left = `Retry ${t.attempts + 1} of 5`;
   }
@@ -484,6 +493,7 @@ function renderDownloads() {
   const tasks = state.tasks;
   const list = $('#downloads');
   renderTabs();
+  renderScheduleBar();
   $('#dlStats').hidden = !tasks.length;
 
   if (!tasks.length) {
@@ -693,21 +703,256 @@ $('#saveLinks').addEventListener('click', async () => {
   if (p) toast(`Saved to ${p}`, 'ok');
 });
 
+// ---------- schedule ----------
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0]; // chips start on Monday
+
+function toMinutes(hhmm) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm || '');
+  return m ? Number(m[1]) * 60 + Number(m[2]) : 0;
+}
+
+// "00:00" -> "12:00 AM" (or "00:00", following the computer's clock format)
+function fmtTime(hhmm) {
+  const d = new Date(2000, 0, 1, 0, toMinutes(hhmm));
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function fmtDuration(min) {
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h && m ? `${h} h ${m} min` : h ? `${h} h` : `${m} min`;
+}
+
+function untilText(ts) {
+  if (!ts) return '';
+  const min = Math.max(1, Math.round((ts - Date.now()) / 60000));
+  if (min >= 48 * 60) return `in ${Math.round(min / 1440)} days`;
+  return `in ${fmtDuration(min)}`;
+}
+
+function daysText(days) {
+  const set = new Set(days);
+  if (set.size === 7) return 'every day';
+  if (set.size === 5 && [1, 2, 3, 4, 5].every((d) => set.has(d))) return 'on weekdays';
+  if (set.size === 2 && set.has(0) && set.has(6)) return 'on weekends';
+  return 'on ' + WEEK_ORDER.filter((d) => set.has(d)).map((d) => DAY_NAMES[d]).join(', ');
+}
+
+function windowLength(start, end) {
+  const a = toMinutes(start);
+  const b = toMinutes(end);
+  return a === b ? 24 * 60 : (b - a + 24 * 60) % (24 * 60);
+}
+
+// True while queued parts are waiting for the download window.
+function scheduleHeld() {
+  const sc = state.schedule;
+  return sc.enabled && !sc.open && !sc.override;
+}
+
+function renderScheduleBar() {
+  const sc = state.schedule;
+  const bar = $('#scheduleBar');
+  bar.hidden = !sc.enabled;
+  if (sc.enabled) {
+    const range = `${fmtTime(sc.start)} – ${fmtTime(sc.end)}, ${daysText(sc.days)}`;
+    const unfinished = state.tasks.some((t) => t.status !== 'done');
+    let head;
+    let sub;
+    if (sc.open) {
+      head = 'Download window is open';
+      sub = sc.nextChange ? `Downloads stop at ${fmtTime(sc.end)}, ${untilText(sc.nextChange)}` : `Your schedule: ${range}`;
+    } else if (sc.override) {
+      head = 'Downloading outside your schedule';
+      sub = `You pressed Download now. Your schedule takes over again at ${fmtTime(sc.start)}.`;
+    } else {
+      head = unfinished ? 'Waiting for your download window' : 'Downloads follow your schedule';
+      sub = sc.nextChange ? `Next start ${fmtTime(sc.start)}, ${untilText(sc.nextChange)} · ${range}` : `Your schedule: ${range}`;
+    }
+    setText($('#scheduleHead'), head);
+    setText($('#scheduleSub'), sub);
+    bar.classList.toggle('open', sc.open);
+    bar.classList.toggle('override', !sc.open && sc.override);
+    const now = $('#scheduleNow');
+    now.hidden = sc.open;
+    const label = sc.override ? 'Wait for schedule' : 'Download now';
+    if (now.querySelector('.label').textContent !== label) {
+      now.querySelector('.label').textContent = label;
+      now.querySelector('i[data-icon]').innerHTML = icon(sc.override ? 'moon' : 'play');
+      now.title = sc.override ? 'Pause running downloads until the download window opens' : 'Start the queue now, without waiting for the schedule';
+    }
+  }
+
+  const chip = $('#scheduleChip');
+  chip.hidden = !sc.enabled;
+  chip.classList.toggle('open', sc.enabled && (sc.open || sc.override));
+  setText($('#scheduleChipText'), !sc.enabled ? '' : sc.open ? `Until ${fmtTime(sc.end)}` : sc.override ? 'Downloading now' : `Starts ${fmtTime(sc.start)}`);
+  chip.title = sc.enabled ? `Download schedule: ${fmtTime(sc.start)} – ${fmtTime(sc.end)}, ${daysText(sc.days)}` : '';
+}
+
+let savingSettings = false; // a schedule edit isn't a window starting or ending
+
+function applySchedule(sc) {
+  const prev = state.schedule;
+  state.schedule = sc;
+  const unfinished = state.tasks.filter((t) => t.status !== 'done').length;
+  if (prev.enabled && sc.enabled && unfinished && !savingSettings) {
+    if (prev.open && !sc.open && !sc.override) toast(`Download window ended. Downloads continue at ${fmtTime(sc.start)}.`, 'info', 10000);
+    if (!prev.open && sc.open) toast(`Download window started. Downloading until ${fmtTime(sc.end)}.`, 'ok', 8000);
+  }
+  // Labels like "Scheduled" depend on this, so redraw every row.
+  rowCache.forEach((el) => (el._status = null));
+  renderDownloads();
+}
+
+$('#scheduleNow').addEventListener('click', async () => {
+  applySchedule(await api.setScheduleOverride(!state.schedule.override));
+});
+$('#scheduleEdit').addEventListener('click', () => openSettings('schedule'));
+$('#scheduleChip').addEventListener('click', () => openSettings('schedule'));
+api.onSchedule(applySchedule);
+setInterval(renderScheduleBar, 30000); // keep the "in 3 h 12 min" countdowns fresh
+
 // ---------- settings ----------
-function openSettings() {
+const PANES = {
+  general: ['General', 'How the app starts and where files go'],
+  downloads: ['Downloads', 'Speed, parallel downloads and power'],
+  schedule: ['Schedule', 'Download only at the times you choose'],
+  about: ['About', 'Version, updates and help'],
+};
+
+function showPane(name) {
+  document.querySelectorAll('.nav-tab').forEach((b) => {
+    const on = b.dataset.pane === name;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on);
+    b.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll('.pane').forEach((p) => (p.hidden = p.dataset.pane !== name));
+  setText($('#paneTitle'), PANES[name][0]);
+  setText($('#paneDesc'), PANES[name][1]);
+  $('.settings-panes').scrollTop = 0;
+  if (name === 'schedule') renderScheduleForm();
+}
+
+document.querySelectorAll('.nav-tab').forEach((b) => b.addEventListener('click', () => showPane(b.dataset.pane)));
+$('.settings-tabs').addEventListener('keydown', (e) => {
+  if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  e.preventDefault();
+  const tabs = [...document.querySelectorAll('.nav-tab')];
+  const i = tabs.indexOf(document.activeElement);
+  const next = tabs[(i + (e.key === 'ArrowDown' ? 1 : tabs.length - 1)) % tabs.length];
+  next.focus();
+  showPane(next.dataset.pane);
+});
+
+// day chips
+let formDays = new Set();
+$('#setDays').innerHTML = WEEK_ORDER.map((d) => `<button type="button" class="day" data-day="${d}" aria-pressed="false">${DAY_NAMES[d]}</button>`).join('');
+$('#setDays').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-day]');
+  if (!b) return;
+  const d = Number(b.dataset.day);
+  formDays.has(d) ? formDays.delete(d) : formDays.add(d);
+  renderScheduleForm();
+});
+document.querySelectorAll('[data-days]').forEach((b) =>
+  b.addEventListener('click', () => {
+    formDays = new Set(b.dataset.days.split(',').map(Number));
+    renderScheduleForm();
+  })
+);
+
+function renderTimelineTicks() {
+  // Positions are set through the DOM: the page's CSP blocks inline style attributes.
+  $('#timelineTicks').replaceChildren(
+    ...[0, 6, 12, 18, 24].map((h) => {
+      const el = document.createElement('span');
+      el.style.left = `${(h / 24) * 100}%`;
+      el.textContent = fmtTime(`${h % 24}:00`).replace(':00', '');
+      return el;
+    })
+  );
+}
+
+function renderScheduleForm() {
+  const on = $('#setSchedule').checked;
+  const start = $('#setStart').value || '00:00';
+  const end = $('#setEnd').value || '07:00';
+  $('#scheduleBody').classList.toggle('off', !on);
+  $('#scheduleBody').querySelectorAll('input, button').forEach((el) => (el.disabled = !on));
+
+  document.querySelectorAll('#setDays .day').forEach((b) => {
+    const sel = formDays.has(Number(b.dataset.day));
+    b.classList.toggle('on', sel);
+    b.setAttribute('aria-pressed', sel);
+  });
+  const key = [...formDays].sort().join(',');
+  document.querySelectorAll('[data-days]').forEach((b) => b.classList.toggle('on', b.dataset.days.split(',').map(Number).sort().join(',') === key));
+
+  // 24-hour bar with the download window filled in
+  const a = toMinutes(start);
+  const b = toMinutes(end);
+  const DAY = 24 * 60;
+  const spans = a === b ? [[0, DAY]] : a < b ? [[a, b]] : [[a, DAY], [0, b]];
+  const track = $('#timelineTrack');
+  track.querySelectorAll('.timeline-win').forEach((el) => el.remove());
+  for (const [x, y] of spans) {
+    const el = document.createElement('span');
+    el.className = 'timeline-win';
+    el.style.left = `${(x / DAY) * 100}%`;
+    el.style.width = `${((y - x) / DAY) * 100}%`;
+    track.prepend(el);
+  }
+  const now = new Date();
+  $('#timelineNow').style.left = `${((now.getHours() * 60 + now.getMinutes()) / DAY) * 100}%`;
+  $('#timelineNow').title = `Now, ${now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+
+  const summary = $('#scheduleSummary');
+  summary.classList.toggle('err', on && !formDays.size);
+  if (!on) {
+    summary.textContent = 'The schedule is off. Downloads start as soon as you add them.';
+  } else if (!formDays.size) {
+    summary.textContent = 'Pick at least one day.';
+  } else {
+    const len = windowLength(start, end);
+    summary.innerHTML = a === b
+      ? `Downloads run <strong>all day</strong>, ${esc(daysText([...formDays]))}.`
+      : `Downloads run from <strong>${esc(fmtTime(start))}</strong> to <strong>${esc(fmtTime(end))}</strong>${a > b ? ' the next morning' : ''}, ${esc(daysText([...formDays]))}. That's ${esc(fmtDuration(len))} a day.`;
+  }
+}
+$('#setSchedule').addEventListener('change', renderScheduleForm);
+$('#setStart').addEventListener('input', renderScheduleForm);
+$('#setEnd').addEventListener('input', renderScheduleForm);
+
+function openSettings(pane = 'general') {
   const s = state.settings;
   $('#setMode').value = s.mode;
   $('#setDir').value = s.downloadDir;
   $('#setSubfolder').checked = !!s.subfolderPerGame;
   $('#setConc').value = s.concurrency;
   $('#setResConc').value = s.resolveConcurrency;
+  $('#setAwake').checked = !!s.preventSleep;
+  $('#setSchedule').checked = !!s.scheduleEnabled;
+  $('#setStart').value = s.scheduleStart;
+  $('#setEnd').value = s.scheduleEnd;
+  formDays = new Set(s.scheduleDays);
+  renderTimelineTicks();
+  renderScheduleForm();
+  showPane(pane);
   $('#settingsModal').hidden = false;
 }
 function closeSettings() {
   $('#settingsModal').hidden = true;
 }
-$('#openSettings').addEventListener('click', openSettings);
+function renderSettingsBadges() {
+  $('#navScheduleBadge').hidden = !state.settings?.scheduleEnabled;
+  $('#navAboutDot').hidden = !['ready', 'available'].includes(update.status);
+}
+$('#openSettings').addEventListener('click', () => openSettings());
 $('#openDebug').addEventListener('click', () => api.openDebug());
+$('#openProject').addEventListener('click', () => api.openExternal('https://github.com/csdgamage/FitGirl-Repacks-Downloader'));
 $('#closeSettings').addEventListener('click', closeSettings);
 $('#closeSettingsX').addEventListener('click', closeSettings);
 $('#settingsModal').addEventListener('mousedown', (e) => {
@@ -726,16 +971,37 @@ $('#setDirBtn').addEventListener('click', async (e) => {
   if (dir) $('#setDir').value = dir;
 });
 $('#saveSettings').addEventListener('click', async () => {
+  const scheduleOn = $('#setSchedule').checked;
+  if (scheduleOn && (!formDays.size || !$('#setStart').value || !$('#setEnd').value)) {
+    showPane('schedule');
+    toast(!formDays.size ? 'Pick at least one day for the schedule.' : 'Set both a start and a stop time.', 'err', 4000);
+    return;
+  }
+  savingSettings = true;
   state.settings = await api.saveSettings({
     mode: $('#setMode').value,
     downloadDir: $('#setDir').value,
     subfolderPerGame: $('#setSubfolder').checked,
     concurrency: $('#setConc').value,
     resolveConcurrency: $('#setResConc').value,
+    preventSleep: $('#setAwake').checked,
+    scheduleEnabled: scheduleOn,
+    scheduleStart: $('#setStart').value,
+    scheduleEnd: $('#setEnd').value,
+    scheduleDays: [...formDays],
   });
   closeSettings();
   renderFiles();
-  toast('Settings saved.', 'ok', 3000);
+  renderSettingsBadges();
+  applySchedule(await api.getSchedule());
+  savingSettings = false;
+  const sc = state.schedule;
+  const msg = !sc.enabled
+    ? 'Settings saved.'
+    : sc.open
+      ? `Settings saved. Your download window is open until ${fmtTime(sc.end)}.`
+      : `Settings saved. Downloads start at ${fmtTime(sc.start)}, ${untilText(sc.nextChange)}.`;
+  toast(msg, 'ok', sc.enabled ? 6000 : 3000);
 });
 
 document.addEventListener('keydown', (e) => {
@@ -771,6 +1037,7 @@ function renderUpdate(u) {
   const prev = update.status;
   update = u;
   setText($('#appVersion'), u.current ? `v${u.current}` : '');
+  setText($('#navVersion'), u.current ? `Version ${u.current}` : '');
   setText($('#updateStatus'), updateStatusText(u));
   $('#updateStatus').classList.toggle('err', u.status === 'error');
 
@@ -785,6 +1052,7 @@ function renderUpdate(u) {
   check.classList.toggle('loading', u.status === 'checking');
   setText(check.querySelector('.label'), u.status === 'ready' ? 'Restart now' : u.status === 'available' ? 'Download' : 'Check now');
 
+  renderSettingsBadges();
   if (u.status !== prev) {
     if (u.status === 'ready') toast(`Version ${u.latest} is ready. Press "Restart to update", or it installs next time you close the app.`, 'ok', 10000);
     if (u.status === 'available') toast(`Version ${u.latest} is available. Press "Update" at the top to get it.`, 'info', 10000);
@@ -815,6 +1083,7 @@ api.onUpdateState(renderUpdate);
   hydrateIcons();
   state.settings = await api.getSettings();
   state.tasks = await api.listDownloads();
+  state.schedule = await api.getSchedule();
   renderUpdate(await api.getUpdateState());
   state.view = state.tasks.length ? 'downloads' : 'files';
   setMode(state.settings.mode === 'links' ? 'links' : 'download');

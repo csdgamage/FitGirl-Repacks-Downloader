@@ -33,4 +33,7 @@ contextBridge.exposeInMainWorld('api', {
   installUpdate: invoke('update:install'),
   openReleasePage: invoke('update:openPage'),
   onUpdateState: on('update:state'),
+  getSchedule: invoke('schedule:get'),
+  setScheduleOverride: invoke('schedule:override'),
+  onSchedule: on('schedule:update'),
 });

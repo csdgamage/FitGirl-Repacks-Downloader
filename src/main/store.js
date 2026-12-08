@@ -29,20 +29,45 @@ const DEFAULT_SETTINGS = {
   concurrency: 3,
   resolveConcurrency: 2,
   subfolderPerGame: true,
+  preventSleep: false, // keep the computer awake while downloads run or wait for the schedule
+  scheduleEnabled: false,
+  scheduleStart: '00:00',
+  scheduleEnd: '07:00',
+  scheduleDays: [0, 1, 2, 3, 4, 5, 6], // 0 = Sunday
 };
 
+// The download queue asks for settings every second, so keep them in memory.
+let cache = null;
+
 function getSettings() {
-  const s = { ...DEFAULT_SETTINGS, ...read('settings.json', {}) };
-  if (!s.downloadDir) s.downloadDir = path.join(app.getPath('downloads'), 'FR Downloader');
-  return s;
+  if (!cache) {
+    cache = { ...DEFAULT_SETTINGS, ...read('settings.json', {}) };
+    if (!cache.downloadDir) cache.downloadDir = path.join(app.getPath('downloads'), 'FR Downloader');
+  }
+  const days = Array.isArray(cache.scheduleDays) ? cache.scheduleDays : DEFAULT_SETTINGS.scheduleDays;
+  return { ...cache, scheduleDays: [...days] };
 }
 
 function saveSettings(patch) {
   const next = { ...getSettings(), ...patch };
   next.concurrency = clampInt(next.concurrency, 1, 8, 3);
   next.resolveConcurrency = clampInt(next.resolveConcurrency, 1, 4, 2);
+  next.subfolderPerGame = !!next.subfolderPerGame;
+  next.preventSleep = !!next.preventSleep;
+  next.scheduleEnabled = !!next.scheduleEnabled;
+  next.scheduleStart = cleanTime(next.scheduleStart, DEFAULT_SETTINGS.scheduleStart);
+  next.scheduleEnd = cleanTime(next.scheduleEnd, DEFAULT_SETTINGS.scheduleEnd);
+  const days = Array.isArray(next.scheduleDays) ? next.scheduleDays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6) : [];
+  next.scheduleDays = days.length ? [...new Set(days)].sort() : [...DEFAULT_SETTINGS.scheduleDays];
   write('settings.json', next);
-  return next;
+  cache = next;
+  return getSettings();
+}
+
+function cleanTime(v, dflt) {
+  const m = /^(\d{1,2}):(\d{2})/.exec(String(v || ''));
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return dflt;
+  return `${m[1].padStart(2, '0')}:${m[2]}`;
 }
 
 function clampInt(v, min, max, dflt) {

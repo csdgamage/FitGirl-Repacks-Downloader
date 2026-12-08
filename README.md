@@ -33,6 +33,7 @@ FR Downloader is a free desktop app that finds all the FuckingFast parts on a re
   - [The "verify you are human" window](#the-verify-you-are-human-window)
   - [After the download](#after-the-download)
 - [Settings](#settings)
+  - [Download schedule](#download-schedule)
 - [Troubleshooting and FAQ](#troubleshooting-and-faq)
 - [Build from source](#build-from-source)
 - [How it works](#how-it-works)
@@ -49,6 +50,7 @@ FR Downloader is a free desktop app that finds all the FuckingFast parts on a re
 | 🔎 **One paste, every part** | Paste a repack page URL and the app lists every FuckingFast file on it. Required parts are ticked for you; optional extras (videos, languages, bonus content) are grouped and left unticked. |
 | ⚡ **Direct links, automatically** | The app opens each hoster page in a hidden browser, presses DOWNLOAD for you, skips the ad pop-ups and catches the real download link. |
 | ⏯️ **Pause, resume, retry** | Downloads continue from where they stopped, even after closing the app or losing your connection. Failed parts retry up to 5 times, and expired links are renewed on their own. |
+| 🌙 **Download schedule** | Download only between set hours, for example when your data plan is free at night (12 AM to 7 AM). Downloads wait, then start and pause by themselves. |
 | 🚀 **Parallel downloads** | Download up to 8 parts at once, with live speed, progress and time left for each part and for the whole game. |
 | 🔗 **Links-only mode** | Just want the links? Copy them or save them as a `.txt` for JDownloader, IDM, aria2, Free Download Manager and others. |
 | 🗂️ **Tidy folders** | Each game gets its own folder. Unfinished files end in `.part`, so you can always tell what is complete. |
@@ -175,19 +177,31 @@ When every part shows **Completed**:
 
 ## Settings
 
-Open **Settings** with the sliders button in the top-right corner of the window.
+Open **Settings** with the gear button in the top-right corner of the window. Settings are split into tabs:
 
 <p align="center"><img src="docs/screenshots/settings.png" alt="Settings window" width="660" /></p>
 
-| Setting | What it does | Default |
-|---|---|---|
-| **On startup** | Ask every time, always download, or always get links only | Ask every time |
-| **Download folder** | Where files are saved | `Downloads/FR Downloader` |
-| **Folder per game** | Put each game in its own sub-folder | On |
-| **Downloads at once** | How many parts download in parallel (1–8) | 3 |
-| **Link lookups at once** | How many hoster pages are opened in parallel (1–4). Higher is faster but can trigger the hoster's rate limit | 2 |
-| **Updates** | Shows your version and checks for a new one. Updates are also checked on startup and every 4 hours | |
-| **Troubleshooting** | Opens the folder with screenshots and logs of failed link lookups | |
+| Tab | Setting | What it does | Default |
+|---|---|---|---|
+| General | **On startup** | Ask every time, always download, or always get links only | Ask every time |
+| General | **Download folder** | Where files are saved | `Downloads/FR Downloader` |
+| General | **Folder per game** | Put each game in its own sub-folder | On |
+| Downloads | **Downloads at once** | How many parts download in parallel (1–8) | 3 |
+| Downloads | **Link lookups at once** | How many hoster pages are opened in parallel (1–4). Higher is faster but can trigger the hoster's rate limit | 2 |
+| Downloads | **Keep the computer awake** | Stops the computer from sleeping while downloads run or wait for the schedule (the screen can still turn off) | Off |
+| Schedule | **Download on a schedule** | Only download between a start and a stop time, on the days you pick | Off |
+| About | **Updates** | Shows your version and checks for a new one. Updates are also checked on startup and every 4 hours | |
+| About | **Troubleshooting** | Opens the folder with screenshots and logs of failed link lookups | |
+
+### Download schedule
+
+Some mobile and home internet plans have free or unlimited data at night, for example from 12 AM to 7 AM. Turn on **Settings → Schedule → Download on a schedule**, set the start and stop times and pick the days.
+
+- Outside these hours, new downloads wait in the queue and show as **Scheduled**. They start by themselves when the window opens.
+- When the window ends, running downloads pause and continue from where they stopped at the next start time.
+- A window can cross midnight (for example 11 PM to 6 AM). It counts for the day it starts on.
+- Times use your computer's clock. The app has to stay open, so also turn on **Keep the computer awake**.
+- To skip the wait once, press **Download now** in the Downloads tab. The schedule takes over again at the next start time.
 
 Settings and the download queue are stored in:
 
