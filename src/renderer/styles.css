@@ -418,6 +418,8 @@ main { position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto;
 .chip b { color: var(--text); font-weight: 650; }
 .chip.accent { color: #c7d2fe; background: var(--info-bg); border-color: rgba(91, 109, 255, 0.3); }
 .chip.accent b { color: #fff; }
+.chip svg { width: 13px; height: 13px; flex-shrink: 0; }
+.chip.size.checking::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
 
 .pill-group { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--fill-1); border: 1px solid var(--line); flex-shrink: 0; }
 .pill-group button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 550; transition: background 0.15s, color 0.15s; }
@@ -512,6 +514,8 @@ input.switch:checked::before { transform: translateX(16px); }
   background: var(--fill-2);
 }
 .tag.req { color: #c4b5fd; background: rgba(139, 92, 246, 0.14); }
+.group-size { margin-left: auto; color: var(--text-2); font-size: 12.5px; font-weight: 550; font-variant-numeric: tabular-nums; }
+.group-size + .group-count { margin-left: 0; }
 .group-count { margin-left: auto; color: var(--text-3); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .group-count b { color: var(--text); font-weight: 600; }
 .chev { color: var(--text-3); transition: transform 0.25s var(--ease); }
@@ -634,6 +638,8 @@ input.switch:checked::before { transform: translateX(16px); }
 .folder-icon svg { width: 16px; height: 16px; }
 .folder-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
 .folder-label { font-size: 11px; color: var(--text-3); font-weight: 550; }
+.folder-free.low { color: var(--err); font-weight: 650; }
+.space-warn { margin-bottom: 10px; padding: 9px 12px; font-size: 13px; line-height: 1.45; }
 .folder-path { font: 12.5px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .folder-change { margin-left: auto; font-size: 12.5px; font-weight: 600; color: #93a8ff; flex-shrink: 0; }
 .action-hint { display: flex; align-items: center; gap: 10px; color: var(--text-2); font-size: 13px; min-width: 0; }

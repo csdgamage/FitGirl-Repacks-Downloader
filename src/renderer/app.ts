@@ -17,6 +17,9 @@ const state: {
   page: ScrapeResult | null;
   selected: Set<string>; // pageUrls
   linkStates: Record<string, LinkState>; // pageUrl -> lookup state
+  sizes: Record<string, number | null>; // pageUrl -> bytes read from the hoster page (null: unknown)
+  sizeRef: Record<string, string>; // pageUrl -> the pageUrl whose size it is counted at
+  disk: DiskSpace | null; // free space where downloads are saved
   collapsed: Set<string>; // groups
   tasks: Task[];
   resolveJob: string[] | null; // pageUrls of the running "get direct links" job
@@ -28,6 +31,9 @@ const state: {
   page: null,
   selected: new Set(),
   linkStates: {},
+  sizes: {},
+  sizeRef: {},
+  disk: null,
   collapsed: new Set(),
   tasks: [],
   resolveJob: null,
@@ -170,6 +176,149 @@ function selectedFiles(): RepackFile[] {
   return (state.page?.files || []).filter((f) => state.selected.has(f.pageUrl));
 }
 
+// ---------- download size ----------
+// Repacks are cut into parts of one size; only the last part of a set is smaller. So only the
+// first and the last part of each set (the required files, and each optional set on its own) are
+// looked up, and every part between them counts at the first part's size.
+function planSizes(files: RepackFile[]): { ref: Record<string, string>; samples: string[] } {
+  const sets = new Map<string, { part: number; file: RepackFile }[]>();
+  for (const f of files) {
+    const m = /^(.*)\.part0*(\d+)\.rar$/i.exec(f.name);
+    const key = m ? `${f.group}\n${m[1].toLowerCase()}` : `\n${f.pageUrl}`; // a single file is a set of its own
+    const list = sets.get(key) ?? [];
+    list.push({ part: m ? Number(m[2]) : 0, file: f });
+    sets.set(key, list);
+  }
+  const ref: Record<string, string> = {};
+  const samples: string[] = [];
+  for (const list of sets.values()) {
+    list.sort((a, b) => a.part - b.part);
+    const first = list[0].file.pageUrl;
+    const last = list[list.length - 1].file.pageUrl;
+    for (const { file } of list) ref[file.pageUrl] = file.pageUrl === last ? last : first;
+    samples.push(first);
+    if (last !== first) samples.push(last);
+  }
+  return { ref, samples };
+}
+
+interface SizeSum {
+  bytes: number;
+  unknown: number; // files whose size could not be read
+  pending: number; // files still being looked up
+}
+
+/** A file's estimated size in bytes, if known. */
+function estimateOf(f: RepackFile): number | undefined {
+  const ref = state.sizeRef[f.pageUrl];
+  const v = ref ? state.sizes[ref] : null;
+  return typeof v === 'number' ? v : undefined;
+}
+
+function sizeOf(files: RepackFile[]): SizeSum {
+  const sum: SizeSum = { bytes: 0, unknown: 0, pending: 0 };
+  for (const f of files) {
+    const ref = state.sizeRef[f.pageUrl];
+    const v = ref ? state.sizes[ref] : null;
+    if (typeof v === 'number') sum.bytes += v;
+    else if (v === null) sum.unknown++;
+    else sum.pending++;
+  }
+  return sum;
+}
+
+/** "~150.9 GB" when every size is known, '' otherwise. The hoster rounds sizes, hence the "~". */
+function sizeLabel(s: SizeSum): string {
+  return s.bytes && !s.pending && !s.unknown ? `~${bytes(s.bytes)}` : '';
+}
+
+const SIZE_HINT = 'Estimated from the hoster: every part is as big as the first one, except the last part.';
+
+function sizeChip(files: RepackFile[]): string {
+  if (!files.length) return '';
+  const s = sizeOf(files);
+  if (s.pending) return `<span class="chip size checking" title="${SIZE_HINT}">Checking size…</span>`;
+  if (!s.bytes) return `<span class="chip size" title="The hoster pages did not show a size.">Size unknown</span>`;
+  const extra = s.unknown ? ` + ${plural(s.unknown, 'file')} of unknown size` : '';
+  return `<span class="chip size accent" title="${SIZE_HINT}">${icon('drive')}<b>~${bytes(s.bytes)}</b>${extra}</span>`;
+}
+
+let sizeJob = 0;
+async function lookUpSizes(page: ScrapeResult): Promise<void> {
+  const job = ++sizeJob;
+  const { ref, samples } = planSizes(page.files); // required files first: they come first in the list
+  state.sizes = {};
+  state.sizeRef = ref;
+  try {
+    const results = await api.getSizes(samples);
+    if (job !== sizeJob) return;
+    // Anything the progress events missed (the job ended early) counts as unknown.
+    for (const u of samples) state.sizes[u] = results[u] ?? null;
+  } catch {
+    if (job !== sizeJob) return;
+    for (const u of samples) if (!(u in state.sizes)) state.sizes[u] = null;
+  }
+  renderFiles();
+}
+
+api.onSizeProgress((p) => {
+  if (!(p.pageUrl in state.sizeRef)) return; // from an earlier page
+  state.sizes[p.pageUrl] = p.bytes;
+  renderFiles();
+  // Files queued before their size was known: hand the size to the download queue.
+  if (p.bytes === null) return;
+  const queued = new Set(state.tasks.map((t) => t.pageUrl));
+  const late: Record<string, number> = {};
+  for (const [url, ref] of Object.entries(state.sizeRef)) if (ref === p.pageUrl && queued.has(url)) late[url] = p.bytes;
+  if (Object.keys(late).length) void api.setDownloadSizes(late);
+});
+
+// ---------- free disk space ----------
+async function refreshDisk(): Promise<void> {
+  try {
+    state.disk = await api.diskSpace(state.settings?.downloadDir || '');
+  } catch {
+    state.disk = null;
+  }
+  renderSpace();
+}
+
+/** What the selection still has to download: files already in the queue are counted there. */
+function spaceNeeded(): SizeSum {
+  const queued = new Set(state.tasks.map((t) => t.pageUrl));
+  return sizeOf(selectedFiles().filter((f) => !queued.has(f.pageUrl)));
+}
+
+/** The shortfall in bytes (0 when it fits or the sizes are not known). */
+function spaceShort(): number {
+  const d = state.disk;
+  if (!d || d.free === null) return 0;
+  return Math.max(0, spaceNeeded().bytes - (d.free - d.queued));
+}
+
+function renderSpace(): void {
+  const d = state.disk;
+  const short = state.mode === 'download' ? spaceShort() : 0;
+  const free = $('#folderFree');
+  setText(free, d && d.free !== null ? ` · ${bytes(d.free)} free` : '');
+  free.classList.toggle('low', short > 0);
+  $('#spaceWarn').hidden = !short;
+  if (!short || !d || d.free === null) return;
+  const need = spaceNeeded();
+  const atLeast = need.unknown || need.pending ? 'at least ' : '';
+  const queue = d.queued ? `, and the downloads already in the queue still need ${bytes(d.queued)} of it` : '';
+  setText(
+    $('#spaceWarnText'),
+    `Not enough free space. The selected files need ${atLeast}~${bytes(need.bytes)}, but this drive has ${bytes(d.free)} free${queue}. ` +
+      `Free up ${bytes(short)} or choose another folder.`
+  );
+}
+
+// Downloads (here or in other apps) use up the drive: check again now and then while the list is open.
+setInterval(() => {
+  if (state.page && state.view === 'files' && !document.hidden) void refreshDisk();
+}, 15000);
+
 // ---------- mode ----------
 function setMode(mode: Mode): void {
   state.mode = mode;
@@ -202,17 +351,20 @@ const ACTIVE: TaskStatus[] = ['downloading', 'resolving'];
 
 // A part's size is only known once its download starts. Repack parts are cut to the same size,
 // so parts that haven't started yet are counted at the average size of the known ones.
+// A part's size is exact once its download starts. Before that it counts at the size its hoster
+// page shows, or failing that at the average of the parts whose size is known.
 function overallProgress(tasks: Task[]) {
-  const known = tasks.filter((t) => t.total);
-  const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
-  const sizeOf = (t: Task) => t.total || Math.max(avg, t.received || 0);
+  const known = tasks.map((t) => t.total || t.expected || 0).filter((n) => n > 0);
+  const avg = known.length ? known.reduce((a, n) => a + n, 0) / known.length : 0;
+  const sizeOf = (t: Task) => t.total || t.expected || Math.max(avg, t.received || 0);
   const done = tasks.filter((t) => t.status === 'done').length;
   const got = tasks.reduce((a, t) => a + (t.received || 0), 0);
   const tot = tasks.reduce((a, t) => a + sizeOf(t), 0);
   const remaining = tasks.reduce((a, t) => a + (t.status === 'done' ? 0 : Math.max(0, sizeOf(t) - (t.received || 0))), 0);
-  const estimated = known.length < tasks.length;
+  const estimated = tasks.some((t) => !t.total);
+  const guessed = tasks.some((t) => !t.total && !t.expected); // no hoster size either: an average
   const pct = tasks.length && done === tasks.length ? 100 : tot ? Math.min(100, (got / tot) * 100) : 0;
-  return { done, got, tot, remaining, estimated, sizeKnown: avg > 0, pct };
+  return { done, got, tot, remaining, estimated, guessed, sizeKnown: avg > 0, pct };
 }
 
 function renderTabs(): void {
@@ -256,6 +408,7 @@ function setView(view: View): void {
   if (state.view === view) return renderTabs();
   state.view = view;
   renderTabs();
+  if (view === 'files' && state.page) void refreshDisk();
 }
 
 document.querySelectorAll<HTMLElement>('#viewTabs .tab').forEach((b) => b.addEventListener('click', () => setView(b.dataset.view as View)));
@@ -289,6 +442,8 @@ async function fetchPage(): Promise<void> {
     renderFiles();
     $('#filesScroll').scrollTop = 0;
     setView('files');
+    void lookUpSizes(page);
+    void refreshDisk();
   } catch (err) {
     $('#fetchErrorText').textContent = cleanErr(err);
     $('#fetchError').hidden = false;
@@ -327,12 +482,15 @@ function renderFiles(): void {
     `<span class="chip"><b>${files.length}</b> files</span>` +
     `<span class="chip"><b>${files.length - opt}</b> required</span>` +
     (opt ? `<span class="chip"><b>${opt}</b> optional</span>` : '') +
-    `<span class="chip accent"><b>${sel}</b> selected</span>`;
+    `<span class="chip accent"><b>${sel}</b> selected</span>` +
+    sizeChip(selectedFiles());
 
   $('#groups').innerHTML = groups()
     .map(([group, list]) => {
       const n = list.filter((f) => state.selected.has(f.pageUrl)).length;
       const isMain = group === 'main';
+      const gs = sizeOf(list);
+      const groupSize = sizeLabel(gs) || (gs.pending ? '…' : gs.bytes ? `~${bytes(gs.bytes)}+` : '');
       const rows = list
         .map((f) => {
           const on = state.selected.has(f.pageUrl);
@@ -350,6 +508,7 @@ function renderFiles(): void {
           <span class="group-icon">${icon(isMain ? 'package' : 'layers')}</span>
           <span class="group-name">${esc(groupLabel(group))}</span>
           <span class="tag ${isMain ? 'req' : ''}">${isMain ? 'Required' : 'Optional'}</span>
+          ${groupSize ? `<span class="group-size" title="${SIZE_HINT}">${groupSize}</span>` : ''}
           <span class="group-count"><b>${n}</b> / ${list.length}</span>
           <span class="chev">${icon('chevron')}</span>
         </div>
@@ -367,7 +526,9 @@ function renderFiles(): void {
   // LRM marks keep the path's slashes in place while the box trims long paths from the start.
   $('#folderPath').textContent = `\u200E${state.settings?.downloadDir || ''}\u200E`;
   $('#folderPath').title = state.settings?.downloadDir || '';
-  setText($('#startDownload .label'), sel ? `Download ${plural(sel, 'file')}` : 'Download');
+  const total = sizeLabel(sizeOf(selectedFiles()));
+  setText($('#startDownload .label'), sel ? `Download ${plural(sel, 'file')}${total ? ` · ${total}` : ''}` : 'Download');
+  renderSpace();
   $<HTMLButtonElement>('#startDownload').disabled = !sel;
   $<HTMLButtonElement>('#resolveLinks').disabled = !sel || !$('#cancelResolve').hidden;
   $<HTMLButtonElement>('#copyPageLinks').disabled = !sel;
@@ -413,13 +574,17 @@ $('#changeFolder').addEventListener('click', async () => {
   if (dir) {
     state.settings = await api.saveSettings({ downloadDir: dir });
     renderFiles();
+    void refreshDisk();
   }
 });
 
 $<HTMLButtonElement>('#startDownload').addEventListener('click', async () => {
-  const files = selectedFiles();
+  const files = selectedFiles().map((f) => ({ ...f, size: estimateOf(f) }));
   if (!files.length || !state.page) return;
+  const short = spaceShort();
+  if (short && !confirm(`There is not enough free space for these files (${bytes(short)} short).\n\nDownload anyway?`)) return;
   const { added, dir } = await api.addDownloads({ title: state.page.sourceUrl ? state.page.title : '', files });
+  void refreshDisk();
   const later = scheduleHeld() ? ` They start at ${fmtTime(state.schedule.start)}.` : '';
   toast(added ? `Added ${plural(added, 'download')} to the queue. Saving to ${dir}.${later}` : 'Those files are already in the queue.', added ? 'ok' : 'info', later ? 8000 : 5000);
   setView('downloads');
@@ -519,7 +684,11 @@ function updateRow(el: Row, t: Task): void {
   const pct = t.total ? Math.min(100, (t.received / t.total) * 100) : t.status === 'done' ? 100 : 0;
   r.bar.style.width = pct.toFixed(2) + '%';
 
-  const sizeText = t.total ? `${bytes(t.received)} of ${bytes(t.total)}` : t.received ? bytes(t.received) : '';
+  const sizeText = t.total
+    ? `${bytes(t.received)} of ${bytes(t.total)}`
+    : t.expected
+      ? t.received ? `${bytes(t.received)} of ~${bytes(t.expected)}` : `~${bytes(t.expected)}`
+      : t.received ? bytes(t.received) : '';
   let speed = '';
   let left = '';
   if (t.status === 'downloading') {
@@ -559,12 +728,16 @@ function renderDownloads(): void {
   // stats
   const active = tasks.filter((t) => t.status === 'downloading');
   const speed = active.reduce((a, t) => a + (t.speed || 0), 0);
-  const { done, got, tot, remaining, estimated, sizeKnown, pct: overall } = overallProgress(tasks);
+  const { done, got, tot, remaining, estimated, guessed, sizeKnown, pct: overall } = overallProgress(tasks);
   const approx = estimated ? '~' : '';
   setText($('#statSpeed'), `${bytes(speed)}/s`);
   setText($('#statSize'), sizeKnown ? `${bytes(got)} / ${approx}${bytes(tot)}` : bytes(got));
   setText($('#statEta'), done === tasks.length ? 'Done' : speed && remaining && sizeKnown ? `${approx}${eta(remaining / speed)}` : '–');
-  const why = estimated ? 'Estimated: parts that have not started yet are counted at the average part size.' : '';
+  const why = !estimated
+    ? ''
+    : guessed
+      ? 'Estimated: parts that have not started yet count at the size their hoster page shows, or at the average part size.'
+      : 'Estimated: parts that have not started yet count at the size their hoster page shows (rounded).';
   if ($('#statSize').title !== why) $('#statSize').title = $('#statEta').title = why;
   setText($('#statDone'), `${done} / ${tasks.length}`);
   $('#overallBar').style.width = overall.toFixed(2) + '%';

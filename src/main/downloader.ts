@@ -181,6 +181,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       const savePath = path.join(dir, sanitize(f.name));
       const existing = this.tasks.find((t) => t.savePath === savePath);
       if (existing) {
+        if (f.size && !existing.expected) existing.expected = f.size;
         if (existing.status === 'error' || existing.status === 'paused') this.resume(existing.id);
         continue;
       }
@@ -195,6 +196,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
         status: 'queued',
         received: 0,
         total: 0,
+        expected: f.size || 0,
         speed: 0,
         attempts: 0,
         error: null,
@@ -212,6 +214,19 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     this.changed();
     this.pump();
     return { added, dir };
+  }
+
+  /** Sizes read from the hoster pages after the files were queued (pageUrl -> bytes). */
+  setExpected(sizes: Record<string, number>): void {
+    let any = false;
+    for (const t of this.tasks) {
+      const bytes = sizes[t.pageUrl];
+      if (bytes > 0 && !t.total && t.expected !== bytes) {
+        t.expected = bytes;
+        any = true;
+      }
+    }
+    if (any) this.changed();
   }
 
   action(id: string, action: TaskAction): void {

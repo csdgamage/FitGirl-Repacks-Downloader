@@ -7,6 +7,7 @@ import {
 import * as store from './store';
 import { scrape } from './scraper';
 import { Resolver } from './resolver';
+import { SizeProbe } from './sizes';
 import { DownloadManager, sanitize } from './downloader';
 import { setupUpdater, type Updater } from './updater';
 
@@ -19,9 +20,11 @@ if (!app.requestSingleInstanceLock()) {
 let win: BrowserWindow | null = null;
 let ses: Session;
 let resolver: Resolver;
+let sizes: SizeProbe;
 let manager: DownloadManager;
 let updater: Updater;
 let linkJob: AbortController | null = null; // current "links only" resolve job
+let sizeJob: AbortController | null = null; // current file-size lookup (one per repack page)
 let tray: Tray | null = null;
 let quitting = false; // true once the user really quits: closing the window then ends the app
 
@@ -40,6 +43,55 @@ function handle<K extends InvokeChannel>(
 
 const LIVE: TaskStatus[] = ['downloading', 'resolving', 'queued'];
 const isLive = (t: Task) => LIVE.includes(t.status);
+
+/**
+ * How big each part is: exact once its download starts; before that, the size its hoster page
+ * shows; failing both, the average of the parts whose size is known.
+ */
+function partSizes(tasks: Task[]): (t: Task) => number {
+  const known = tasks.map((t) => t.total || t.expected || 0).filter((n) => n > 0);
+  const avg = known.length ? known.reduce((a, n) => a + n, 0) / known.length : 0;
+  return (t) => t.total || t.expected || Math.max(avg, t.received || 0);
+}
+
+/** The closest folder that exists: the download folder may not be created yet. */
+function existingDir(p: string): string {
+  let d = path.resolve(p);
+  while (!fs.existsSync(d)) {
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return d;
+}
+
+/** Free space on the drive of `dir`, and what the unfinished downloads on that drive still need. */
+async function diskSpace(dir: string): Promise<DiskSpace> {
+  const base = existingDir(dir || store.getSettings().downloadDir || app.getPath('downloads'));
+  let free: number | null = null;
+  let dev: number | null = null;
+  try {
+    const st = await fs.promises.statfs(base);
+    free = st.bavail * st.bsize;
+    dev = (await fs.promises.stat(base)).dev;
+  } catch {}
+  const sizeOf = partSizes(manager.tasks);
+  const devs = new Map<string, number | null>(); // folder -> drive
+  let queued = 0;
+  for (const t of manager.tasks) {
+    if (t.status === 'done') continue;
+    const folder = path.dirname(t.savePath);
+    if (!devs.has(folder)) {
+      try {
+        devs.set(folder, fs.statSync(existingDir(folder)).dev);
+      } catch {
+        devs.set(folder, null);
+      }
+    }
+    if (dev !== null && devs.get(folder) === dev) queued += Math.max(0, sizeOf(t) - (t.received || 0));
+  }
+  return { free, queued };
+}
 
 function createWindow(): BrowserWindow {
   const w = new BrowserWindow({
@@ -136,9 +188,8 @@ function queueStatus(): { text: string; live: Task[] } {
     const at = new Date(sc.nextChange || Date.now()).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     return { text: `${live.length} waiting for the schedule (${at})`, live };
   }
-  const known = tasks.filter((t) => t.total);
-  const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
-  const total = live.reduce((a, t) => a + (t.total || Math.max(avg, t.received || 0)), 0);
+  const sizeOf = partSizes(tasks);
+  const total = live.reduce((a, t) => a + sizeOf(t), 0);
   const got = live.reduce((a, t) => a + (t.received || 0), 0);
   const speed = tasks.reduce((a, t) => a + (t.status === 'downloading' ? t.speed || 0 : 0), 0);
   const pct = total ? Math.floor((got / total) * 100) : 0;
@@ -216,6 +267,7 @@ function setupSession(): void {
             : 'The link did not come through automatically. Press DOWNLOAD (or tick the check box) in the window that just opened.',
       }),
   });
+  sizes = new SizeProbe(ses);
   manager = new DownloadManager({ ses, resolver, getSettings: store.getSettings });
 
   let pending = false;
@@ -256,10 +308,8 @@ function updateProgressBar(): void {
   if (!win || win.isDestroyed()) return;
   const live = manager.tasks.filter(isLive);
   if (!live.length) return win.setProgressBar(-1);
-  // Parts that haven't started have no size yet: count them at the average known part size.
-  const known = manager.tasks.filter((t) => t.total);
-  const avg = known.length ? known.reduce((a, t) => a + t.total, 0) / known.length : 0;
-  const total = live.reduce((a, t) => a + (t.total || Math.max(avg, t.received || 0)), 0);
+  const sizeOf = partSizes(manager.tasks);
+  const total = live.reduce((a, t) => a + sizeOf(t), 0);
   const got = live.reduce((a, t) => a + (t.received || 0), 0);
   win.setProgressBar(total ? Math.min(1, got / total) : 2); // 2 = indeterminate
 }
@@ -311,6 +361,28 @@ function registerIpc(): void {
 
   handle('page:scrape', (input) => scrape(input, fetchText));
 
+  // Sizes of a few sample files (the interface estimates the rest). A new page cancels the last lookup.
+  handle('page:sizes', async (pageUrls) => {
+    if (sizeJob) sizeJob.abort();
+    const job = new AbortController();
+    sizeJob = job;
+    const queue = [...pageUrls];
+    const results: Record<string, number | null> = {};
+    const workers = Array.from({ length: 3 }, async () => {
+      while (queue.length && !job.signal.aborted) {
+        const pageUrl = queue.shift();
+        if (!pageUrl) break;
+        const bytes = await sizes.size(pageUrl, job.signal).catch(() => null);
+        if (job.signal.aborted) break;
+        results[pageUrl] = bytes;
+        send('sizes:progress', { pageUrl, bytes });
+      }
+    });
+    await Promise.all(workers);
+    if (sizeJob === job) sizeJob = null;
+    return results;
+  });
+
   // "Links only" mode: resolve direct links without downloading.
   handle('links:resolve', async (pageUrls) => {
     if (linkJob) linkJob.abort();
@@ -357,6 +429,8 @@ function registerIpc(): void {
 
   handle('downloads:list', () => manager.snapshot());
   handle('downloads:add', (payload) => manager.add(payload));
+  handle('downloads:sizes', (sizes) => manager.setExpected(sizes || {}));
+  handle('disk:space', (dir) => diskSpace(dir));
   handle('downloads:action', ({ id, action }) => manager.action(id, action));
   handle('downloads:bulk', (action) => manager.bulk(action));
 

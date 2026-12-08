@@ -33,12 +33,19 @@ interface RepackFile {
   pageUrl: string; // the hoster's file page
   group: string; // "main", or an optional group such as "fg-selective-videos-hd"
   optional: boolean;
+  size?: number; // estimated bytes from the hoster page, sent along when the file is queued
 }
 
 interface ScrapeResult {
   title: string;
   sourceUrl: string | null; // null for pasted links
   files: RepackFile[];
+}
+
+/** A file's size as its hoster page shows it; null when it could not be read. */
+interface SizeProgress {
+  pageUrl: string;
+  bytes: number | null;
 }
 
 // ---------- "links only" mode ----------
@@ -73,6 +80,7 @@ interface Task {
   status: TaskStatus;
   received: number; // bytes
   total: number; // bytes; 0 until the download starts
+  expected?: number; // bytes the hoster page shows (estimated); counts until `total` is known
   speed: number; // bytes per second
   attempts: number;
   error: string | null;
@@ -88,6 +96,12 @@ interface AddDownloadsRequest {
 interface AddDownloadsResult {
   added: number;
   dir: string;
+}
+
+// ---------- disk space ----------
+interface DiskSpace {
+  free: number | null; // bytes free on the drive of the download folder; null if unknown
+  queued: number; // bytes the unfinished downloads on that drive still have to write
 }
 
 // ---------- schedule ----------
@@ -128,12 +142,15 @@ interface IpcInvoke {
   'schedule:override': [[on: boolean], ScheduleState];
   'dialog:chooseDir': [[], string | null];
   'page:scrape': [[input: string], ScrapeResult];
+  'page:sizes': [[pageUrls: string[]], Record<string, number | null>];
   'links:resolve': [[pageUrls: string[]], ResolveOutcome];
   'links:cancel': [[], void];
   'links:save': [[req: { text: string; title?: string }], string | null];
   'clipboard:write': [[text: string], void];
   'downloads:list': [[], Task[]];
   'downloads:add': [[req: AddDownloadsRequest], AddDownloadsResult];
+  'downloads:sizes': [[sizes: Record<string, number>], void];
+  'disk:space': [[dir: string], DiskSpace];
   'downloads:action': [[req: { id: string; action: TaskAction }], void];
   'downloads:bulk': [[action: BulkAction], void];
   'shell:openPath': [[path: string], string];
@@ -150,6 +167,7 @@ interface IpcInvoke {
 interface IpcEvents {
   'downloads:update': Task[];
   'links:progress': LinkProgress;
+  'sizes:progress': SizeProgress;
   toast: ToastMessage;
   'update:state': UpdateState;
   'schedule:update': ScheduleState;
@@ -167,12 +185,16 @@ interface Api {
   saveSettings: Invoke<'settings:save'>;
   chooseDir: Invoke<'dialog:chooseDir'>;
   scrape: Invoke<'page:scrape'>;
+  getSizes: Invoke<'page:sizes'>;
+  onSizeProgress: Listen<'sizes:progress'>;
   resolveLinks: Invoke<'links:resolve'>;
   cancelLinks: Invoke<'links:cancel'>;
   saveLinks: Invoke<'links:save'>;
   copy: Invoke<'clipboard:write'>;
   listDownloads: Invoke<'downloads:list'>;
   addDownloads: Invoke<'downloads:add'>;
+  setDownloadSizes: Invoke<'downloads:sizes'>;
+  diskSpace: Invoke<'disk:space'>;
   downloadAction: (id: string, action: TaskAction) => Promise<void>;
   bulk: Invoke<'downloads:bulk'>;
   openPath: Invoke<'shell:openPath'>;

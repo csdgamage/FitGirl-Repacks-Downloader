@@ -109,11 +109,12 @@
         </div>
 
         <footer class="action-bar">
+          <div id="spaceWarn" class="alert warn space-warn" role="alert" hidden><i data-icon="drive"></i><span id="spaceWarnText"></span></div>
           <div id="downloadActions" class="action-row">
             <button id="changeFolder" class="folder-chip" title="Change download folder">
               <span class="folder-icon"><i data-icon="folder"></i></span>
               <span class="folder-text">
-                <span class="folder-label">Save to</span>
+                <span class="folder-label">Save to<span id="folderFree" class="folder-free"></span></span>
                 <span id="folderPath" class="folder-path"></span>
               </span>
               <span class="folder-change">Change</span>
