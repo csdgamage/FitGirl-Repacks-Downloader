@@ -17,6 +17,12 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
+// No Encrypted Client Hello. Chromium uses it when DNS returns the hoster's HTTPS record (with
+// DNS-over-HTTPS, and possibly with Chromium's own DNS, the macOS default), and then Cloudflare puts
+// a human check in front of every file page, so links time out or the window pops up.
+// Must be set before the app is ready.
+app.commandLine.appendSwitch('disable-features', 'EncryptedClientHello');
+
 // Set up in whenReady(), before any window or IPC call can use them.
 let win: BrowserWindow | null = null;
 let ses: Session;
@@ -322,6 +328,16 @@ function createTray(): void {
 }
 
 function setupSession(): void {
+  // DNS. Chromium's own resolver (on by default only on macOS) can miss DNS that macOS gets from
+  // VPNs, profiles or split DNS, so the hoster never loads: use the system resolver instead.
+  // DNS-over-HTTPS is tried first because many providers block the hoster's name in plain DNS;
+  // "automatic" falls back to normal DNS when the DoH servers can't be reached.
+  app.configureHostResolver({
+    enableBuiltInResolver: false,
+    secureDnsMode: 'automatic',
+    secureDnsServers: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'],
+  });
+
   // One persistent browser session for page fetches, hoster pages and downloads,
   // so the Cloudflare clearance cookie is shared by all of them.
   ses = session.fromPartition('persist:hoster');

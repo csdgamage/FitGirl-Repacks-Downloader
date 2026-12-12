@@ -8,12 +8,14 @@
 // The page sits behind Cloudflare, so it is loaded in a hidden Chromium window that shares the
 // app's session. Inside the page we hook XHR / fetch / window.open to read the link as soon as the
 // server sends it, and we also catch the final navigation or download. If nothing turns up, the
-// window is shown so the user can click the Turnstile box or DOWNLOAD themselves; the link is
-// still captured, and the Cloudflare cookie is reused for later files.
+// Turnstile checkbox is clicked for the user (see turnstile.ts); when that fails too, the window is
+// shown so the user can click the Turnstile box or DOWNLOAD themselves. The link is still captured,
+// and the Cloudflare cookie is reused for later files.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, type Session } from 'electron';
+import { TurnstileClicker, type TurnstileStep } from './turnstile';
 
 const DL_SRC = String.raw`https?:\/\/(?:dl\.fuckingfast\.co\/[^\s"'<>\\)]+|(?:www\.)?fuckingfast\.co\/dl\/[^\s"'<>\\)]+)`;
 export const DL_RE = new RegExp(DL_SRC);
@@ -123,6 +125,16 @@ const CLICK_DOWNLOAD = `(() => {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** A main-frame load that failed before the hoster page ever appeared (DNS, connection, TLS). */
+export function loadErrorMessage(code: number, desc: string): string {
+  const what = desc || `error ${code}`;
+  if (code === -106) return `No internet connection (${what})`;
+  if (code === -105 || code === -137) {
+    return `Could not look up fuckingfast.co (${what}). Your internet provider or DNS may block it: try a VPN, or set your DNS to 1.1.1.1 or 8.8.8.8`;
+  }
+  return `Could not connect to fuckingfast.co (${what}). A firewall, antivirus, VPN or your internet provider may be blocking it`;
+}
+
 export class Resolver {
   private readonly ses: Session;
   private readonly onNeedsUser: (reason: NeedsUserReason, pageUrl: string) => void;
@@ -190,24 +202,52 @@ export class Resolver {
         e.preventDefault(); // ad redirects
       }
     });
-    wc.on('did-navigate', (_e, url, code) => navLog.push(`loaded ${code}: ${url}`));
+    // Whether the hoster (or Cloudflare) answered at all, and the last load failure before it did.
+    let committed = false;
+    type LoadError = { code: number; desc: string };
+    let loadError: LoadError | null = null;
+    const lastLoadError = (): LoadError | null => loadError;
+    wc.on('did-navigate', (_e, url, code) => {
+      committed = true;
+      navLog.push(`loaded ${code}: ${url}`);
+    });
+    wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      navLog.push(`load failed${isMainFrame ? '' : ' (frame)'} ${code} ${desc}: ${url}`);
+      // -3 (ERR_ABORTED) is a navigation we cancelled or a download we took over: not an error.
+      if (isMainFrame && code !== -3 && !committed) loadError = { code, desc };
+    });
+    wc.on('render-process-gone', (_e, d) => navLog.push(`page process gone: ${d.reason} (${d.exitCode})`));
     wc.on('dom-ready', () => wc.executeJavaScript(HOOK, true).catch(() => {}));
 
     let lastInfo: PageInfo | null = null;
     try {
-      wc.loadURL(pageUrl).catch(() => {}); // load errors show up through the probe loop / timeout
+      navLog.push(`start ${process.platform} ${process.arch} electron ${process.versions.electron}`);
+      wc.loadURL(pageUrl).catch(() => {}); // failures arrive through did-fail-load
       const start = Date.now();
+      let loadRetries = 0;
       let shown = false;
       let challengeSince: number | null = null;
       let pageSince: number | null = null; // when the real file page (not the challenge) appeared
       let clicks = 0;
       let lastClick = 0;
+      // Clicks + one reload fit in the hidden timeout; past that the user gets the window.
+      const turnstile = new TurnstileClicker(wc, { reloads: 1, clickTimeoutMs: 8000, log: (l) => navLog.push(l) });
+      let lastWidgetCheck = 0;
+      const widgetStep = async (): Promise<TurnstileStep | null> => {
+        if (shown || Date.now() - lastWidgetCheck < 1500) return null;
+        const step = await turnstile.step(signal);
+        lastWidgetCheck = Date.now();
+        return step;
+      };
 
       const show = (reason: NeedsUserReason) => {
         if (shown) return;
         shown = true;
         win.setTitle(reason === 'challenge' ? 'Verify you are human (this window closes by itself)' : 'Click DOWNLOAD (this window closes by itself)');
         win.show();
+        // macOS doesn't bring a background app forward for win.focus(), so the window would open
+        // behind other apps and the lookup would time out unseen.
+        if (process.platform === 'darwin') app.focus({ steal: true });
         win.focus();
         this.onNeedsUser(reason, pageUrl);
       };
@@ -218,6 +258,19 @@ export class Resolver {
         // Read through a function: TypeScript can't see that the capture callback sets it.
         const got = capturedUrl();
         if (got) return got;
+
+        // The page never loaded: retry twice (networks blip), then say why instead of waiting.
+        // Read through a function: TypeScript can't see that the did-fail-load handler sets it.
+        const failed = lastLoadError();
+        if (failed) {
+          if (loadRetries >= 2) throw new Error(loadErrorMessage(failed.code, failed.desc));
+          loadRetries++;
+          loadError = null;
+          navLog.push(`retry load ${loadRetries}`);
+          await sleep(1500 * loadRetries);
+          wc.loadURL(pageUrl).catch(() => {});
+          continue;
+        }
 
         let info: PageInfo | null = null;
         try {
@@ -236,7 +289,10 @@ export class Resolver {
           if (isChallenge) {
             pageSince = null;
             challengeSince = challengeSince || Date.now();
-            if (Date.now() - challengeSince > 6000) show('challenge');
+            // Give Cloudflare a moment to pass by itself, then click its checkbox.
+            const step: TurnstileStep | null = Date.now() - challengeSince > 2500 ? await widgetStep() : null;
+            if (step === 'reloaded' || step === 'cleared') challengeSince = Date.now(); // let the new page settle
+            else if (turnstile.exhausted || Date.now() - challengeSince > 15000) show('challenge');
           } else if (info.ready !== 'loading' && info.text.length) {
             challengeSince = null;
             pageSince = pageSince || Date.now();
@@ -246,6 +302,16 @@ export class Resolver {
             if (/file (was )?not found|file has been (deleted|removed)|no longer available/i.test(info.text)) {
               throw new Error('File not found on hoster (removed?)');
             }
+            // A Turnstile on the file page itself (the DOWNLOAD request needs its token): click it.
+            const step: TurnstileStep | null = Date.now() - pageSince > 1500 ? await widgetStep() : null;
+            if (step === 'cleared' || step === 'reloaded') {
+              // token in hand, or a fresh page: press DOWNLOAD again from the start
+              pageSince = step === 'cleared' ? Date.now() : null;
+              clicks = 0;
+              lastClick = 0;
+              continue;
+            }
+            if (turnstile.exhausted) show('click');
             // Up to 3 automatic clicks, a few seconds apart, after the page has settled.
             if (!shown && clicks < 3 && Date.now() - pageSince > 1500 && Date.now() - lastClick > 2500) {
               const ok = (await wc.executeJavaScript(CLICK_DOWNLOAD, true).catch(() => false)) as boolean;
@@ -259,7 +325,13 @@ export class Resolver {
         }
 
         const limit = shown ? visibleTimeoutMs : hiddenTimeoutMs;
-        if (Date.now() - start > limit) throw new Error('Timed out waiting for the download link');
+        if (Date.now() - start > limit) {
+          throw new Error(
+            committed
+              ? 'Timed out waiting for the download link'
+              : 'fuckingfast.co did not answer. A firewall, antivirus, VPN or your internet provider may be blocking it'
+          );
+        }
         await sleep(500);
       }
     } catch (e) {

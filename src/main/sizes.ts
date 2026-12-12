@@ -2,11 +2,12 @@
 // so the interface can tell how much a repack weighs before anything is downloaded.
 //
 // A plain fetch through the app's session is tried first: it works once the Cloudflare cookie is
-// set. Otherwise the page is loaded in a hidden window that passes the check by itself. Nothing is
-// clicked and the window is never shown: a size is only an estimate, so a failure just means
-// "unknown".
+// set. Otherwise the page is loaded in a hidden window that passes the check by itself, with the
+// Turnstile checkbox clicked if one shows (see turnstile.ts). The window is never shown: a size is
+// only an estimate, so a failure just means "unknown".
 
 import { BrowserWindow, type Session } from 'electron';
+import { TurnstileClicker } from './turnstile';
 
 const UNITS: Record<string, number> = { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
 
@@ -69,6 +70,8 @@ export class SizeProbe {
     try {
       wc.loadURL(url).catch(() => {}); // load errors end in the timeout
       const start = Date.now();
+      const turnstile = new TurnstileClicker(wc, { reloads: 0, clickTimeoutMs: 8000 });
+      let lastWidgetCheck = start;
       while (Date.now() - start < timeoutMs) {
         if (signal?.aborted || win.isDestroyed()) return null;
         const text = (await wc
@@ -77,6 +80,10 @@ export class SizeProbe {
         const bytes = parseSize(text);
         if (bytes !== null) return bytes;
         if (NOT_FOUND.test(text)) return null;
+        if (!turnstile.exhausted && Date.now() - lastWidgetCheck > 2500) {
+          await turnstile.step(signal);
+          lastWidgetCheck = Date.now();
+        }
         await sleep(400);
       }
       return null;
