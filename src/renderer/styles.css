@@ -365,7 +365,7 @@ main { position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto;
 .tab-badge:empty { display: none; }
 .tab.active .tab-badge { background: var(--info-bg); color: #c7d2fe; }
 .tab-badge.live { background: var(--info-bg); color: #93a8ff; }
-.tab-badge.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.2s ease-in-out infinite; }
+.tab-badge.live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .tab-badge.ok { background: var(--ok-bg); color: var(--ok); }
 .tab-badge.err { background: var(--err-bg); color: var(--err); }
 
@@ -574,7 +574,6 @@ input.switch:checked::before { transform: translateX(16px); }
 .pill.warn { color: var(--warn); background: var(--warn-bg); }
 .pill.err { color: var(--err); background: var(--err-bg); }
 .pill.info { color: #93a8ff; background: var(--info-bg); }
-.pill.live::before { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.3; transform: scale(0.7); } }
 
 /* ---------- link output ---------- */
@@ -676,6 +675,8 @@ input.switch:checked::before { transform: translateX(16px); }
 .overall .bar { flex: 1; }
 .overall-pct { font: 600 12px var(--mono); color: var(--text-2); min-width: 44px; text-align: right; }
 
+/* No looping animation or width transition on download bars, pills or badges: downloads run for
+   hours, and redrawing at 60 fps all that time costs more CPU than the downloading itself. */
 .bar { position: relative; height: 6px; border-radius: 99px; background: var(--fill-2); overflow: hidden; }
 .bar.lg { height: 8px; }
 .bar > i {
@@ -684,17 +685,8 @@ input.switch:checked::before { transform: translateX(16px); }
   width: 0;
   border-radius: inherit;
   background: var(--grad);
-  transition: width 0.45s var(--ease);
-  overflow: hidden;
 }
-.bar > i::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
-  transform: translateX(-100%);
-  opacity: 0;
-}
+#resolveBar { transition: width 0.45s var(--ease); }
 
 .dl-list { display: flex; flex-direction: column; padding: 0 10px 10px; }
 .dl {
@@ -753,7 +745,6 @@ input.switch:checked::before { transform: translateX(16px); }
 .icon-btn.danger:hover { background: var(--err-bg); color: var(--err); }
 
 .dl[data-status="downloading"] .dl-icon { background: var(--grad); color: #fff; border-color: transparent; box-shadow: var(--glow); }
-.dl[data-status="downloading"] .bar > i::after { opacity: 1; animation: shimmer 1.6s ease-in-out infinite; }
 .dl[data-status="resolving"] .dl-icon,
 .dl[data-status="queued"] .dl-icon { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
 .dl[data-status="resolving"] .bar > i { width: 30% !important; background: linear-gradient(90deg, transparent, var(--warn), transparent); animation: indet 1.3s ease-in-out infinite; }
@@ -762,7 +753,6 @@ input.switch:checked::before { transform: translateX(16px); }
 .dl[data-status="done"] .bar > i { background: var(--ok); }
 .dl[data-status="error"] .dl-icon { color: var(--err); background: var(--err-bg); border-color: transparent; }
 .dl[data-status="error"] .bar > i { background: var(--err); }
-@keyframes shimmer { to { transform: translateX(100%); } }
 @keyframes indet { from { transform: translateX(-100%); left: 0; } to { transform: translateX(340%); } }
 
 .empty { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 32px 16px 40px; text-align: center; }
@@ -1232,7 +1222,6 @@ select option { background: var(--surface-solid); }
 .game .game-main .bar { height: 5px; }
 .game[data-state="done"] .game-main .bar > i { background: var(--ok); }
 .game[data-state="paused"] .game-main .bar > i { background: var(--text-3); }
-.game[data-state="active"] .game-main .bar > i::after { opacity: 1; animation: shimmer 1.6s ease-in-out infinite; }
 .game-pct { font: 600 12px var(--mono); color: var(--text-2); min-width: 38px; text-align: right; }
 .game-actions { display: flex; gap: 0; opacity: 0.8; }
 .game-head:hover .game-actions { opacity: 1; }
