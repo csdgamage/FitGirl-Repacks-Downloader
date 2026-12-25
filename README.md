@@ -90,7 +90,7 @@ Open **Settings** with the gear button at the top right.
 | Tab | What you can change |
 |---|---|
 | **General** | What the app does on startup, the download folder, a folder per game, offering links from the clipboard, keep running in the tray |
-| **Downloads** | Downloads at once (1–8), link lookups at once (1–4), **speed limit** (MB/s), **daily data limit** (GB from midnight), keep the computer awake |
+| **Downloads** | Downloads at once (1–8), connections per file (1–8), link lookups at once (1–4), **speed limit** (MB/s), **daily data limit** (GB from midnight), keep the computer awake |
 | **Schedule** | Download only between a start and a stop time, on the days you pick. Outside those hours downloads wait; press **Download now** to skip the wait once |
 | **About** | Your version, update check, troubleshooting logs |
 
@@ -119,7 +119,7 @@ Make sure you opened the **game's page**, not the site's home page. Some games o
 <details>
 <summary><b>Downloads are slow</b></summary>
 
-Raise **Downloads at once** to 4–6, and check that no **speed limit** is set. A VPN can help if your provider throttles the hoster.
+The hoster limits the speed of each connection, so the app opens several per file. In **Settings → Downloads**, raise **Connections per file** or **Downloads at once**, and check that no **speed limit** is set. A VPN can help if your provider throttles the hoster.
 </details>
 
 <details>

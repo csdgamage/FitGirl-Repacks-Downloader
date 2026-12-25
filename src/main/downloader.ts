@@ -1,23 +1,19 @@
-// Download queue with pause / resume (HTTP Range), retry, and persistence across restarts.
+// Download queue with pause / resume, retry, and persistence across restarts.
+// The downloading itself is in transfer.ts.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { setTimeout as sleep } from 'node:timers/promises';
 import type { Session } from 'electron';
 import * as store from './store';
 import * as schedule from './schedule';
 import type { Resolver } from './resolver';
+import { discard, fileSize, partialPath, savedBytes } from './partfile';
+import { LinkExpiredError, transfer } from './transfer';
 
 const ACTIVE = new Set<TaskStatus>(['resolving', 'downloading']);
 const MAX_ATTEMPTS = 5;
-
-// How downloads are read and written, see saveBody().
-const WRITE_SIZE = 1024 * 1024; // bytes per disk write
-const GULP_SIZE = 1024 * 1024; // bytes to let collect during a pause
-const MAX_PAUSE_MS = 100;
-const BIG_READ = 32 * 1024; // a read this big means more was waiting
 
 /** Why a running task was stopped: the user paused it, removed it, or the schedule's window closed. */
 type StopReason = 'pause' | 'remove' | 'schedule';
@@ -26,6 +22,7 @@ type StopReason = 'pause' | 'remove' | 'schedule';
 interface LiveTask extends Task {
   _ac?: AbortController | null; // aborts the running lookup or download
   _stop?: StopReason | null;
+  _discard?: boolean; // removed together with its unfinished file
   _last?: number; // bytes received at the previous speed sample
 }
 
@@ -33,8 +30,6 @@ interface ManagerEvents {
   update: [];
   schedule: [ScheduleState];
 }
-
-class LinkExpiredError extends Error {}
 
 class Semaphore {
   private waiters: (() => void)[] = [];
@@ -96,7 +91,7 @@ class RateLimiter {
 }
 
 /** Drops the runtime-only fields. */
-function plain({ _ac, _stop, _last, ...t }: LiveTask): Task {
+function plain({ _ac, _stop, _discard, _last, ...t }: LiveTask): Task {
   return t;
 }
 
@@ -136,7 +131,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       speed: 0,
     }));
     for (const t of this.tasks) {
-      if (t.status !== 'done') t.received = partSize(t);
+      if (t.status !== 'done') t.received = savedBytes(t.savePath);
     }
   }
 
@@ -241,7 +236,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       return;
     }
     // Outside the window, or the daily limit is used up: stop running parts. They go back to the
-    // queue and continue from where they stopped (the .part file is kept) when they may run again.
+    // queue and continue from where they stopped (the unfinished file is kept) when they may run again.
     let held = false;
     for (const t of this.tasks) {
       if (ACTIVE.has(t.status) && !t._stop) {
@@ -285,11 +280,11 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
         error: null,
         addedAt: Date.now(),
       };
-      if (fileSize(savePath) > 0 && !fs.existsSync(savePath + '.part')) {
+      if (fileSize(savePath) > 0 && !partialPath(savePath)) {
         task.status = 'done';
         task.received = task.total = fileSize(savePath);
       } else {
-        task.received = partSize(task);
+        task.received = savedBytes(savePath);
       }
       this.tasks.push(task);
       added++;
@@ -306,13 +301,13 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     return s.subfolderPerGame && title ? path.join(s.downloadDir, sanitize(title)) : s.downloadDir;
   }
 
-  /** How much of each file is already saved in the game's folder (finished file or .part). */
+  /** How much of each file is already saved in the game's folder (finished or not). */
   onDisk(title: string, names: string[]): Record<string, number> {
     const dir = this.targetDir(title);
     const out: Record<string, number> = {};
     for (const name of names) {
       const p = path.join(dir, sanitize(name));
-      const bytes = fs.existsSync(p + '.part') ? fileSize(p + '.part') : fileSize(p);
+      const bytes = partialPath(p) ? savedBytes(p) : fileSize(p);
       if (bytes) out[name] = bytes;
     }
     return out;
@@ -366,7 +361,7 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       this.tasks = this.tasks.filter((t) => t.status !== 'done');
       this.changed();
     }
-    // Everything off the list. Finished files always stay; deleteAll also deletes unfinished .part files.
+    // Everything off the list. Finished files always stay; deleteAll also deletes unfinished files.
     if (action === 'removeAll' || action === 'deleteAll') {
       for (const t of [...this.tasks]) this.cancel(t.id, action === 'deleteAll');
     }
@@ -434,7 +429,10 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
     if (!t) return;
     if (ACTIVE.has(t.status)) this.stop(t, 'remove');
     this.tasks = this.tasks.filter((x) => x !== t);
-    if (deleteFiles && t.status !== 'done') fs.rm(t.savePath + '.part', { force: true }, () => {});
+    if (deleteFiles && t.status !== 'done') {
+      if (t._ac) t._discard = true; // still closing its file: run() deletes it after that
+      else void discard(t.savePath);
+    }
     this.changed();
     this.pump();
   }
@@ -442,6 +440,8 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
   async shutdown(): Promise<void> {
     for (const t of this.tasks) if (ACTIVE.has(t.status)) this.stop(t, 'pause');
     clearInterval(this.ticker);
+    // Running parts write what they hold and note which ranges are missing (normally a moment).
+    for (let i = 0; i < 60 && this.tasks.some((t) => t._ac); i++) await new Promise((r) => setTimeout(r, 50));
     this.save();
     this.saveUsage(true);
   }
@@ -541,149 +541,37 @@ export class DownloadManager extends EventEmitter<ManagerEvents> {
       }
     } finally {
       t._ac = null;
+      if (t._discard && !this.tasks.some((x) => x.savePath === t.savePath)) await discard(t.savePath);
       this.changed();
       this.pump();
     }
   }
 
   private async download(t: LiveTask, url: string): Promise<void> {
-    const tmp = t.savePath + '.part';
     fs.mkdirSync(path.dirname(t.savePath), { recursive: true });
-    let offset = fileSize(tmp);
-
-    const ac = (t._ac = new AbortController());
-    const res = await this.ses.fetch(url, {
-      headers: offset ? { Range: `bytes=${offset}-` } : {},
-      signal: ac.signal,
-      cache: 'no-store',
+    await transfer({
+      ses: this.ses,
+      url,
+      savePath: t.savePath,
+      knownTotal: t.total,
+      abort: (t._ac = new AbortController()),
+      connections: () => this.getSettings().connections,
+      onTotal: (total, received) => {
+        t.total = total;
+        t.received = t._last = received;
+        this.shareExactSizes();
+        this.changed();
+      },
+      onBytes: (n) => {
+        t.received += n;
+        this.countUsage(n);
+      },
+      reserve: (n) => this.limiter.reserve(n, (this.getSettings().speedLimit || 0) * 1024 * 1024),
     });
-
-    if (res.status === 416 && t.total && offset >= t.total) {
-      fs.renameSync(tmp, t.savePath);
-      return;
-    }
-    if ([401, 403, 404, 410, 416].includes(res.status)) {
-      throw new LinkExpiredError(`Link expired (HTTP ${res.status}), getting a new one`);
-    }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    if (/text\/html/i.test(res.headers.get('content-type') || '')) {
-      res.body?.cancel().catch(() => {});
-      throw new LinkExpiredError('Hoster returned a web page instead of the file, getting a new link');
-    }
-    if (!res.body) throw new Error('The hoster sent an empty reply');
-
-    if (res.status === 206) {
-      const m = /\/(\d+)\s*$/.exec(res.headers.get('content-range') || '');
-      t.total = m ? Number(m[1]) : offset + Number(res.headers.get('content-length') || 0);
-    } else {
-      offset = 0; // server ignored Range: start over
-      t.total = Number(res.headers.get('content-length') || 0);
-    }
-    t.received = offset;
-    this.shareExactSizes();
-    this.changed();
-
-    await this.saveBody(t, res.body, tmp, offset > 0, ac.signal);
-
-    if (t.total && t.received !== t.total) {
-      throw new Error(`Incomplete download (${t.received} of ${t.total} bytes)`);
-    }
     if (!t.total) t.total = t.received;
-    fs.renameSync(tmp, t.savePath);
-  }
-
-  /**
-   * Writes the reply to the .part file.
-   *
-   * The network hands data over in pieces of 1-2 KB. Waking up for each one costs over half a CPU
-   * core at 10 MB/s, so after catching up this pauses for a moment, lets Chromium's buffer
-   * (about 2 MB) collect the data, and then takes it in a few big reads. The pause gets shorter
-   * as the speed goes up, so the buffer never fills and fast connections stay fast.
-   */
-  private async saveBody(t: LiveTask, body: ReadableStream<Uint8Array>, file: string, append: boolean, signal: AbortSignal): Promise<void> {
-    const reader = body.getReader();
-    const out = await fs.promises.open(file, append ? 'a' : 'w').catch((err) => {
-      reader.cancel().catch(() => {});
-      throw err;
-    });
-    const buf = Buffer.allocUnsafe(WRITE_SIZE);
-    let filled = 0; // bytes in buf
-    let uncounted = 0; // bytes not yet passed to the daily total and the speed limit
-    let got = 0; // bytes since the last pause
-    let sawBig = false; // a big piece since the last pause: Chromium's buffer had data waiting
-    let speed = 0; // bytes per ms
-    let since = performance.now();
-
-    const flush = async () => {
-      const n = filled;
-      filled = 0;
-      if (n) await out.writeFile(buf.subarray(0, n));
-    };
-
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        for (let i = 0; i < value.length; ) {
-          const n = Math.min(value.length - i, WRITE_SIZE - filled);
-          buf.set(value.subarray(i, i + n), filled);
-          filled += n;
-          i += n;
-          if (filled === WRITE_SIZE) await flush();
-        }
-        t.received += value.length;
-        uncounted += value.length;
-        got += value.length;
-
-        // Caught up: a small piece after a big one, or as much as a full pause brings in.
-        const big = value.length >= BIG_READ;
-        const caughtUp = !big && (sawBig || got >= Math.min(GULP_SIZE, speed * MAX_PAUSE_MS));
-        sawBig ||= big;
-        if (!caughtUp && uncounted < BIG_READ) continue;
-
-        this.countUsage(uncounted);
-        // Reading later slows the connection itself down.
-        const hold = this.limiter.reserve(uncounted, (this.getSettings().speedLimit || 0) * 1024 * 1024);
-        uncounted = 0;
-        let pause = 0;
-        if (caughtUp) {
-          const now = performance.now();
-          const inst = got / Math.max(now - since, 0.01);
-          speed = speed ? speed * 0.7 + inst * 0.3 : inst;
-          since = now;
-          got = 0;
-          sawBig = false;
-          pause = Math.min(MAX_PAUSE_MS, GULP_SIZE / speed);
-        }
-        // Short holds can wait for the next pause: the limiter remembers what is owed.
-        const wait = caughtUp || hold >= MAX_PAUSE_MS ? Math.max(pause, hold) : 0;
-        if (wait >= 2) await sleep(wait, undefined, { signal });
-      }
-      signal.throwIfAborted();
-      await flush();
-    } catch (err) {
-      reader.cancel().catch(() => {});
-      await flush().catch(() => {}); // keep what arrived: the next try continues from there
-      throw err;
-    } finally {
-      if (uncounted) this.countUsage(uncounted);
-      await out.close();
-    }
   }
 }
 
 function stopReason(t: LiveTask): StopReason | null {
   return t._stop ?? null;
-}
-
-function fileSize(p: string): number {
-  try {
-    return fs.statSync(p).size;
-  } catch {
-    return 0;
-  }
-}
-
-function partSize(t: Task): number {
-  return fileSize(t.savePath + '.part');
 }

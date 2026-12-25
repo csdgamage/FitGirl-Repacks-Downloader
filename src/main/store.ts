@@ -27,6 +27,7 @@ const DEFAULT_SETTINGS: Settings = {
   mode: 'ask', // 'ask' | 'download' | 'links'
   downloadDir: '',
   concurrency: 3,
+  connections: 4,
   resolveConcurrency: 2,
   subfolderPerGame: true,
   closeToTray: true, // the close button hides the window to the tray; quit from the tray menu
@@ -55,8 +56,9 @@ export function getSettings(): Settings {
 
 export function saveSettings(patch: SettingsPatch): Settings {
   const merged = { ...getSettings(), ...patch };
-  const next: Settings = { ...merged, concurrency: 0, resolveConcurrency: 0, speedLimit: 0, dailyLimit: 0 };
+  const next: Settings = { ...merged, concurrency: 0, connections: 0, resolveConcurrency: 0, speedLimit: 0, dailyLimit: 0 };
   next.concurrency = clampInt(merged.concurrency, 1, 8, 3);
+  next.connections = clampInt(merged.connections, 1, 8, 4);
   next.resolveConcurrency = clampInt(merged.resolveConcurrency, 1, 4, 2);
   next.speedLimit = clampNum(merged.speedLimit, 0, 10000, 0);
   next.dailyLimit = clampNum(merged.dailyLimit, 0, 100000, 0);

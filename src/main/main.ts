@@ -9,6 +9,7 @@ import { scrape, search } from './scraper';
 import { Resolver } from './resolver';
 import { SizeProbe } from './sizes';
 import { DownloadManager, sanitize } from './downloader';
+import { partialPath } from './partfile';
 import { setupUpdater, type Updater } from './updater';
 import { defaultBounds, fitsOnScreen, minSizeFor } from './windowSize';
 
@@ -533,8 +534,11 @@ function registerIpc(): void {
   });
   handle('shell:showItem', (p) => {
     if (fs.existsSync(p)) shell.showItemInFolder(p);
-    else if (fs.existsSync(p + '.part')) shell.showItemInFolder(p + '.part');
-    else void shell.openPath(path.dirname(p));
+    else {
+      const partial = partialPath(p);
+      if (partial) shell.showItemInFolder(partial);
+      else void shell.openPath(path.dirname(p));
+    }
   });
   handle('shell:openDebug', () => {
     const dir = path.join(app.getPath('userData'), 'debug');

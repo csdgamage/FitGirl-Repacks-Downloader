@@ -384,6 +384,14 @@
                 </div>
               </div>
               <div class="setting">
+                <div class="setting-text"><span class="setting-title">Connections per file</span><span class="setting-desc">More is faster when the hoster limits each connection</span></div>
+                <div class="stepper">
+                  <button data-step="-1" data-target="setConns" aria-label="Less">−</button>
+                  <input id="setConns" type="number" min="1" max="8" />
+                  <button data-step="1" data-target="setConns" aria-label="More">+</button>
+                </div>
+              </div>
+              <div class="setting">
                 <div class="setting-text"><span class="setting-title">Link lookups at once</span><span class="setting-desc">Higher is faster but may hit the hoster's rate limit</span></div>
                 <div class="stepper">
                   <button data-step="-1" data-target="setResConc" aria-label="Less">−</button>

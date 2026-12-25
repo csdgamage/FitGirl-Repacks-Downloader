@@ -10,6 +10,7 @@ interface Settings {
   mode: StartupMode;
   downloadDir: string;
   concurrency: number; // 1-8 parts downloading at once
+  connections: number; // 1-8 connections for each file
   resolveConcurrency: number; // 1-4 hoster pages open at once
   subfolderPerGame: boolean;
   closeToTray: boolean; // the close button hides the window to the tray
@@ -25,8 +26,9 @@ interface Settings {
 }
 
 /** A change to the settings. Numbers may arrive as text, straight from the form's inputs. */
-type SettingsPatch = Partial<Omit<Settings, 'concurrency' | 'resolveConcurrency' | 'speedLimit' | 'dailyLimit'>> & {
+type SettingsPatch = Partial<Omit<Settings, 'concurrency' | 'connections' | 'resolveConcurrency' | 'speedLimit' | 'dailyLimit'>> & {
   concurrency?: number | string;
+  connections?: number | string;
   resolveConcurrency?: number | string;
   speedLimit?: number | string;
   dailyLimit?: number | string;

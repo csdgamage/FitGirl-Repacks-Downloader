@@ -331,7 +331,7 @@ async function refreshDisk(): Promise<void> {
 
 /**
  * What the selection still has to download. Files in the queue are counted there, and what is
- * already saved (a finished file, or a .part left from before) is taken off.
+ * already saved (a finished file, or an unfinished one left from before) is taken off.
  */
 function spaceNeeded(): SizeSum {
   const queued = new Set(state.tasks.map((t) => t.pageUrl));
@@ -1410,7 +1410,7 @@ $('#downloads').addEventListener('click', async (e) => {
       const r = await confirmDialog({
         title: `Remove ${gameName(key)}?`,
         text: `Its ${plural(parts.length, 'part')} leave the download list. Finished files stay in the folder.`,
-        check: unfinished ? 'Also delete the unfinished (.part) files' : undefined,
+        check: unfinished ? 'Also delete the unfinished files' : undefined,
         ok: 'Remove',
       });
       if (r.ok) void api.gameAction(key, r.checked ? 'delete' : 'remove');
@@ -1446,7 +1446,7 @@ $('#removeAll').addEventListener('click', async () => {
   const r = await confirmDialog({
     title: 'Remove all downloads?',
     text: `All ${plural(n, 'download')} leave the list. Finished files stay in their folders.${unfinished ? ' Unfinished parts continue from where they stopped if you add them again, unless you delete them.' : ''}`,
-    check: unfinished ? 'Also delete the unfinished (.part) files' : undefined,
+    check: unfinished ? 'Also delete the unfinished files' : undefined,
     ok: 'Remove all',
   });
   if (r.ok) void api.bulk(r.checked ? 'deleteAll' : 'removeAll');
@@ -1845,6 +1845,7 @@ function openSettings(pane: Pane = 'general'): void {
   $<HTMLInputElement>('#setDir').value = s.downloadDir;
   $<HTMLInputElement>('#setSubfolder').checked = !!s.subfolderPerGame;
   $<HTMLInputElement>('#setConc').value = String(s.concurrency);
+  $<HTMLInputElement>('#setConns').value = String(s.connections);
   $<HTMLInputElement>('#setResConc').value = String(s.resolveConcurrency);
   $<HTMLInputElement>('#setAwake').checked = !!s.preventSleep;
   $<HTMLInputElement>('#setCloseToTray').checked = !!s.closeToTray;
@@ -1901,6 +1902,7 @@ $('#saveSettings').addEventListener('click', async () => {
       downloadDir: $<HTMLInputElement>('#setDir').value,
       subfolderPerGame: $<HTMLInputElement>('#setSubfolder').checked,
       concurrency: $<HTMLInputElement>('#setConc').value,
+      connections: $<HTMLInputElement>('#setConns').value,
       resolveConcurrency: $<HTMLInputElement>('#setResConc').value,
       preventSleep: $<HTMLInputElement>('#setAwake').checked,
       closeToTray: $<HTMLInputElement>('#setCloseToTray').checked,
